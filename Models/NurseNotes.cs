@@ -192,6 +192,7 @@ namespace medico_backend.Model
             public bool is_authorized { get; set; } = false;
             public int? authorized_by { get; set; }
             public DateTime? authorized_at { get; set; }
+            public string? pharmacy_status { get; set; }
             public DateTime created_at { get; set; } = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Utc);
             public DateTime updated_at { get; set; } = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Utc);
 
@@ -232,6 +233,7 @@ namespace medico_backend.Model
 
         public class AddMedicineRequest
         {
+            public Guid? med_id { get; set; }
             public Guid ip_id { get; set; }
             public decimal custid { get; set; }
             public int usercode { get; set; }                       // CHANGED — now read from body

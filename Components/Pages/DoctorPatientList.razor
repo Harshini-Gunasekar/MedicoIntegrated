@@ -7,6 +7,8 @@
 @using Medico_Backend.Model
 @using medico_backend.Model
 @using Newtonsoft.Json
+@using LabCare.Models
+@using LabCare.Services
 @inject AppointmentBookingService BookingService
 @inject DoctorService DoctorService
 @inject DoctorCurrentStatusService StatusService
@@ -30,6 +32,8 @@
 @inject Booking.Services.OpStatusMasterService OpStatusMasterService
 @inject Booking.Services.RoleMasterService RoleService
 @inject LabCare.Services.UserService UserService
+@inject LabCare.Services.TestService LabCareTestSvc
+@inject Booking.Services.TestMasterService TestMasterService
 
 @implements IDisposable
 
@@ -40,7 +44,7 @@
     <div class="floating-blob blob-2"></div>
 </div>
 
-<div class="dashboard-container" @onclick="() => { showCategoryDropdown = false; showBillingStatusDropdown = false; }">
+<div class="dashboard-container" @onclick="() => { showCategoryDropdown = false; showBillingStatusDropdown = false; activeDropdownOpId = null; }">
     <DnaLoader IsLoading="@loading" Message="Loading Patients..." />
     <!-- Header -->
     <div class="dashboard-header" style="margin-top: 10px; margin-bottom: 8px;">
@@ -390,6 +394,10 @@
                                     <th style="width: 80px; text-align: center;">Vitals</th>
                                 }
                                 <th style="width: 110px; text-align: center;">VIP</th>
+                                @if (canAccessServices)
+                                {
+                                    <th style="width: 70px; text-align: center;">Actions</th>
+                                }
                             </tr>
                         </thead>
                         <tbody>
@@ -600,6 +608,36 @@
                                             }
                                         </div>
                                     </td>
+                                    @if (canAccessServices)
+                                    {
+                                        <td style="text-align: center; vertical-align: middle; position: relative; overflow: visible;">
+                                            <div class="actions-dropdown-container">
+                                                <button type="button"
+                                                        class="btn-action-dots"
+                                                        disabled="@(b.op_id == Guid.Empty)"
+                                                        title="Actions"
+                                                        aria-label="Actions for @b.patient_name"
+                                                        @onclick="() => ToggleOpActionDropdown(b.op_id)"
+                                                        @onclick:stopPropagation="true"
+                                                        @ondblclick:stopPropagation="true">
+                                                    <i class="bi bi-three-dots-vertical"></i>
+                                                </button>
+                                                @if (activeDropdownOpId == b.op_id)
+                                                {
+                                                    <div class="actions-dropdown-menu doctor-op-actions-menu" @onclick:stopPropagation="true">
+                                                        <button type="button"
+                                                                class="action-item-btn"
+                                                                style="color: #0369a1;"
+                                                                @onclick="async () => { ToggleOpActionDropdown(b.op_id); await OpenDoctorServicesAsync(b); }"
+                                                                @ondblclick:stopPropagation="true">
+                                                            <i class="bi bi-bag-plus-fill" style="color: #0369a1;"></i>
+                                                            <span>Add Services</span>
+                                                        </button>
+                                                    </div>
+                                                }
+                                            </div>
+                                        </td>
+                                    }
                                 </tr>
                             }
                         </tbody>
@@ -1042,6 +1080,139 @@
                     <span>Save Vitals</span>
                 }
             </button>
+        </div>
+    </div>
+}
+
+@if (showDoctorServicesModal && selectedServicesBooking != null)
+{
+    <div class="modal-backdrop"></div>
+    <div class="add-services-modal-wrapper">
+        <div class="add-services-card">
+            <div class="add-services-header">
+                <div class="add-services-header-left">
+                    <div class="add-services-header-icon"><i class="bi bi-bag-fill"></i></div>
+                    <div class="add-services-header-titles">
+                        <h3>Add Services to OP Visit</h3>
+                        <p>Add additional billable services to this registered patient</p>
+                    </div>
+                </div>
+                <button type="button" class="add-services-close-btn" @onclick="CloseDoctorServicesModal" title="Close"><i class="bi bi-x-lg"></i></button>
+            </div>
+            <div class="add-services-body">
+                <div class="add-services-patient-box">
+                    <div class="add-services-patient-top">
+                        <div class="add-services-patient-info">
+                            <div class="add-services-patient-avatar"><i class="bi bi-person-fill"></i></div>
+                            <div>
+                                <div class="add-services-patient-name">@(string.IsNullOrWhiteSpace(selectedServicesBooking.patient_name) ? "Walk-in Patient" : selectedServicesBooking.patient_name)</div>
+                                <div class="add-services-patient-id">Patient ID: #@selectedServicesBooking.custid</div>
+                            </div>
+                        </div>
+                        @if (selectedServicesBooking.token_no > 0)
+                        {
+                            <div class="add-services-token-badge">
+                                <span class="add-services-token-label">TOKEN</span>
+                                <span class="add-services-token-val">#@selectedServicesBooking.token_no</span>
+                            </div>
+                        }
+                    </div>
+                    <div class="add-services-chips-grid">
+                        <div class="add-services-chip"><span class="add-services-chip-lbl">OP NUMBER</span><span class="add-services-chip-val op-code">@selectedServicesBooking.op_no</span></div>
+                        <div class="add-services-chip"><span class="add-services-chip-lbl">DOCTOR</span><span class="add-services-chip-val">@currentDoctorName</span></div>
+                        <div class="add-services-chip"><span class="add-services-chip-lbl">VISIT DATE</span><span class="add-services-chip-val">@selectedServicesBooking.appointment_date.ToString("dd-MMM-yyyy")</span></div>
+                    </div>
+                </div>
+
+                <div class="add-services-section-box">
+                    <div class="add-services-section-header">
+                        <div class="add-services-section-title"><i class="bi bi-clock-history text-primary"></i><span>Previous Services</span></div>
+                    </div>
+                    @if (loadingPreviousDoctorServices)
+                    {
+                        <div class="add-services-previous-services"><span class="text-muted">Loading previous services...</span></div>
+                    }
+                    else if (!string.IsNullOrWhiteSpace(previousDoctorServicesError))
+                    {
+                        <div class="add-services-previous-services"><span class="text-danger">Unable to load previous services.</span></div>
+                    }
+                    else
+                    {
+                        var previousItems = previousDoctorServices?.items ?? new List<OPRegistrationModel.OpServiceItemModel>();
+                        if (previousItems.Any())
+                        {
+                            <div class="add-services-previous-services">
+                                @foreach (var service in previousItems)
+                                {
+                                    var name = string.IsNullOrWhiteSpace(service.service_name) ? service.entrytype : service.service_name;
+                                    <span class="add-services-previous-item">@name@if (service.amount.HasValue) { <text> · ₹@service.amount.Value.ToString("N2")</text> }</span>
+                                }
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="add-services-previous-services"><span class="text-muted">No previous services added</span></div>
+                        }
+                    }
+                </div>
+
+                <div class="add-services-section-box">
+                    <div class="add-services-section-header">
+                        <div class="add-services-section-title">
+                            <i class="bi bi-gear-wide-connected text-primary"></i><span>Additional Services</span>
+                            @if (doctorServicesList.Any())
+                            {
+                                <span class="badge bg-primary-subtle text-primary border border-primary-subtle" style="font-size:0.72rem;border-radius:6px;">@doctorServicesList.Count</span>
+                            }
+                        </div>
+                        <button type="button" class="add-services-btn-add" @onclick="AddDoctorServiceRow"><i class="bi bi-plus-circle-fill"></i> Add Service</button>
+                    </div>
+                    @if (doctorServicesList.Any())
+                    {
+                        <div style="display:flex;flex-direction:column;gap:0.5rem;">
+                            @for (int i = 0; i < doctorServicesList.Count; i++)
+                            {
+                                var itemIndex = i;
+                                var item = doctorServicesList[i];
+                                <div class="add-services-item-row" @key="itemIndex">
+                                    <div class="add-services-item-tag"><i class="bi bi-gear-fill"></i> #@(itemIndex + 1)</div>
+                                    <select class="add-services-select" value="@(item.service_id ?? 0)" @onchange="(e) => OnDoctorServiceChanged(itemIndex, e)">
+                                        <option value="0">-- Select Service --</option>
+                                        @foreach (var service in doctorServiceTypes)
+                                        {
+                                            <option value="@service.service_id">@service.service_name @(string.IsNullOrWhiteSpace(service.token_prefix) ? "" : $"({service.token_prefix})")</option>
+                                        }
+                                    </select>
+                                    <div class="add-services-amount-wrapper">
+                                        <span class="add-services-amount-curr">₹</span>
+                                        <input type="number" step="any" class="add-services-amount-input" placeholder="Amount" value="@item.amount" @oninput="(e) => OnDoctorServiceAmountChanged(itemIndex, e)" />
+                                    </div>
+                                    <button type="button" class="add-services-btn-del" @onclick="() => RemoveDoctorServiceRow(itemIndex)" title="Remove item"><i class="bi bi-trash3-fill"></i></button>
+                                </div>
+                            }
+                        </div>
+                    }
+                    else
+                    {
+                        <div style="padding:16px;text-align:center;background:#f8fafc;border:1.5px dashed #cbd5e1;border-radius:10px;color:#64748b;font-size:0.82rem;">
+                            <i class="bi bi-info-circle me-1 text-primary"></i> Click <strong>+ Add Service</strong> above to add items.
+                        </div>
+                    }
+                </div>
+            </div>
+            <div class="add-services-footer">
+                <button type="button" class="add-services-btn-cancel" @onclick="CloseDoctorServicesModal"><i class="bi bi-x-circle"></i> Cancel</button>
+                <button type="button" class="add-services-btn-submit" @onclick="SubmitDoctorServicesAsync" disabled="@savingDoctorServices">
+                    @if (savingDoctorServices)
+                    {
+                        <span class="spinner-border spinner-border-sm me-2"></span><span>Saving...</span>
+                    }
+                    else
+                    {
+                        <i class="bi bi-check2-circle"></i><span>Save &amp; Add Services</span>
+                    }
+                </button>
+            </div>
         </div>
     </div>
 }
@@ -1814,6 +1985,7 @@
     private bool hasDeleteRight = true;
     private bool hasDischargeViewRight = true;
     private bool canAccessVitals = false;
+    private bool canAccessServices = false;
 
     private void EvaluateRights()
     {
@@ -1827,6 +1999,7 @@
             hasDeleteRight = true;
             hasDischargeViewRight = true;
             canAccessVitals = true;
+            canAccessServices = true;
             return;
         }
 
@@ -1844,6 +2017,12 @@
                               RoleService.HasAction("OP Portal", "Outpatient Visiting", "Add vitals") ||
                               RoleService.HasAction("Doctor Portal", "Doctor Patient List", "View vitals") ||
                               RoleService.HasAction("Doctor Portal", "Doctor Patient List", "Add vitals");
+            canAccessServices = RoleService.HasRoleId(380) ||
+                                RoleService.HasRoleId(381) ||
+                                RoleService.HasAction("OP Portal", "Outpatient Visiting", "View services") ||
+                                RoleService.HasAction("OP Portal", "Outpatient Visiting", "Create services") ||
+                                RoleService.HasAction("Doctor Portal", "Doctor Patient List", "View services") ||
+                                RoleService.HasAction("Doctor Portal", "Doctor Patient List", "Create services");
         }
         else
         {
@@ -1861,6 +2040,7 @@
             hasCaseSheetViewRight = csRight.View || dplRight.View;
             hasDischargeViewRight = dsRight.View;
             canAccessVitals = opVisitingRight.View || opVisitingRight.Add;
+            canAccessServices = opVisitingRight.View || opVisitingRight.Add;
         }
     }
 
@@ -2038,6 +2218,7 @@
     private string statusFilter = "WAITING";
     private string billingStatusFilter = "PAID";
     private bool showBillingStatusDropdown = false;
+    private Guid? activeDropdownOpId;
     private string bookingTypeFilter = "ALL";
     private string slotFilter = "ALL";
     private string selectedCategoryFilter = "OP"; // "OP", "DRESSING", "OTHERS", "ALL"
@@ -2051,6 +2232,17 @@
     private Guid? loadingVitalsFor;
     private DoctorBookingListModel? selectedVitalsBooking;
     private OPRegistrationModel.PatientVitalsModel doctorVitalsRequest = new();
+
+    private bool showDoctorServicesModal = false;
+    private bool savingDoctorServices = false;
+    private bool loadingPreviousDoctorServices = false;
+    private string? previousDoctorServicesError;
+    private int previousDoctorServicesRequestVersion;
+    private DoctorBookingListModel? selectedServicesBooking;
+    private OPRegistrationModel.OpServicesResponse? previousDoctorServices;
+    private List<ServiceTypeModel> doctorServiceTypes = new();
+    private List<test_master> doctorAllTestMasters = new();
+    private List<OPRegistrationModel.ComboRegistrationItemRequest> doctorServicesList = new();
 
     private static readonly string[] BookingFirstStatusOrder =
     {
@@ -2551,6 +2743,8 @@
 
         // Background non-blocking pre-fetches for auxiliary data
         _ = LoadCustomersAsync();
+        _ = LoadDoctorServiceTypesAsync();
+        _ = LoadDoctorTestMastersAsync();
         if (showUnbilledCharges)
         {
             _ = LoadObservationUnbilledChargesAsync();
@@ -2881,6 +3075,340 @@
         }
 
         return 1;
+    }
+
+    private async Task LoadDoctorServiceTypesAsync()
+    {
+        try
+        {
+            doctorServiceTypes = await BookingService.GetServiceTypesAsync();
+            if (showDoctorServicesModal && doctorServicesList.Any())
+            {
+                foreach (var item in doctorServicesList.Where(row => !row.service_id.HasValue))
+                {
+                    var firstServiceId = doctorServiceTypes.FirstOrDefault()?.service_id;
+                    item.service_id = firstServiceId > 0 ? firstServiceId : null;
+                }
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Failed to load doctor patient list service types: {ex.Message}");
+        }
+    }
+
+    private async Task LoadDoctorTestMastersAsync()
+    {
+        try
+        {
+            doctorAllTestMasters = await LabCareTestSvc.GetAllTestsAsync() ?? new List<test_master>();
+            if (!doctorAllTestMasters.Any())
+            {
+                var fallback = await TestMasterService.GetTestMastersAsync() ?? new List<TestMasterModel>();
+                if (fallback.Any())
+                {
+                    doctorAllTestMasters = fallback.Select(test => new test_master
+                    {
+                        tcode = (long)test.tcode,
+                        name = test.name,
+                        shortname = test.shortname,
+                        amount = test.amount,
+                        deleted = test.deleted
+                    }).ToList();
+                }
+            }
+            if (showDoctorServicesModal)
+            {
+                foreach (var item in doctorServicesList)
+                {
+                    if (item.service_id.HasValue)
+                    {
+                        item.amount = GetDoctorDefaultServiceAmount(item.service_id);
+                    }
+                }
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Failed to load doctor patient list test amounts: {ex.Message}");
+        }
+    }
+
+    private static string CleanDoctorServiceKey(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return "";
+        var chars = value.Where(char.IsLetterOrDigit).Select(char.ToLowerInvariant);
+        return new string(chars.ToArray());
+    }
+
+    private double? GetDoctorDefaultServiceAmount(int? serviceId)
+    {
+        if (!serviceId.HasValue || serviceId.Value <= 0) return null;
+        var service = doctorServiceTypes.FirstOrDefault(item => item.service_id == serviceId.Value);
+        if (service == null) return null;
+
+        if (!doctorAllTestMasters.Any()) return null;
+
+        var serviceName = service.service_name?.Trim() ?? "";
+        var prefix = service.token_prefix?.Trim() ?? "";
+        var cleanName = CleanDoctorServiceKey(serviceName);
+        var cleanPrefix = CleanDoctorServiceKey(prefix);
+        var activeTests = doctorAllTestMasters.Where(test => test.deleted != true).ToList();
+
+        var exactName = activeTests.FirstOrDefault(test =>
+            string.Equals(test.name?.Trim(), serviceName, StringComparison.OrdinalIgnoreCase));
+        if (exactName != null && exactName.amount > 0) return exactName.amount;
+
+        var exactPrefix = activeTests.FirstOrDefault(test =>
+            string.Equals(test.shortname?.Trim(), prefix, StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(test.name?.Trim(), prefix, StringComparison.OrdinalIgnoreCase));
+        if (!string.IsNullOrWhiteSpace(prefix) && exactPrefix != null && exactPrefix.amount > 0) return exactPrefix.amount;
+
+        var exactShortName = activeTests.FirstOrDefault(test =>
+            string.Equals(test.shortname?.Trim(), serviceName, StringComparison.OrdinalIgnoreCase));
+        if (!string.IsNullOrWhiteSpace(serviceName) && exactShortName != null && exactShortName.amount > 0) return exactShortName.amount;
+
+        var normalizedName = activeTests.FirstOrDefault(test =>
+            CleanDoctorServiceKey(test.name) == cleanName ||
+            CleanDoctorServiceKey(test.shortname) == cleanName);
+        if (!string.IsNullOrWhiteSpace(cleanName) && normalizedName != null && normalizedName.amount > 0) return normalizedName.amount;
+
+        var normalizedPrefix = activeTests.FirstOrDefault(test =>
+            CleanDoctorServiceKey(test.shortname) == cleanPrefix ||
+            CleanDoctorServiceKey(test.name) == cleanPrefix);
+        if (!string.IsNullOrWhiteSpace(cleanPrefix) && normalizedPrefix != null && normalizedPrefix.amount > 0) return normalizedPrefix.amount;
+
+        var contains = activeTests.FirstOrDefault(test =>
+            (!string.IsNullOrWhiteSpace(test.name) && (test.name.Contains(serviceName, StringComparison.OrdinalIgnoreCase) || serviceName.Contains(test.name, StringComparison.OrdinalIgnoreCase))) ||
+            (!string.IsNullOrWhiteSpace(test.shortname) && (test.shortname.Contains(serviceName, StringComparison.OrdinalIgnoreCase) || serviceName.Contains(test.shortname, StringComparison.OrdinalIgnoreCase))));
+        if (!string.IsNullOrWhiteSpace(serviceName) && contains != null && contains.amount > 0) return contains.amount;
+
+        var byId = activeTests.FirstOrDefault(test => test.tcode == serviceId.Value);
+        return byId != null && byId.amount > 0 ? byId.amount : null;
+    }
+
+    private async Task OpenDoctorServicesAsync(DoctorBookingListModel booking)
+    {
+        if (!canAccessServices)
+        {
+            ToastService.ShowWarning("You do not have permission to add services.");
+            return;
+        }
+
+        if (booking.op_id == Guid.Empty)
+        {
+            ToastService.ShowError("This outpatient visit does not have a valid OP ID.");
+            return;
+        }
+
+        if (!doctorServiceTypes.Any())
+        {
+            _ = LoadDoctorServiceTypesAsync();
+        }
+        if (!doctorAllTestMasters.Any())
+        {
+            _ = LoadDoctorTestMastersAsync();
+        }
+
+        selectedServicesBooking = booking;
+        previousDoctorServices = null;
+        previousDoctorServicesError = null;
+        loadingPreviousDoctorServices = true;
+        doctorServicesList = new List<OPRegistrationModel.ComboRegistrationItemRequest>();
+
+        int initialServiceId = doctorServiceTypes.FirstOrDefault()?.service_id ?? 0;
+        doctorServicesList.Add(new OPRegistrationModel.ComboRegistrationItemRequest
+        {
+            item_type = "SERVICE",
+            service_id = initialServiceId > 0 ? initialServiceId : null,
+            amount = GetDoctorDefaultServiceAmount(initialServiceId > 0 ? initialServiceId : null)
+        });
+
+        showDoctorServicesModal = true;
+        StateHasChanged();
+
+        var requestVersion = ++previousDoctorServicesRequestVersion;
+        try
+        {
+            var result = await BookingService.GetOpServicesAsync(booking.op_id);
+            if (requestVersion == previousDoctorServicesRequestVersion && selectedServicesBooking?.op_id == booking.op_id)
+            {
+                previousDoctorServices = result;
+            }
+        }
+        catch (Exception ex)
+        {
+            if (requestVersion == previousDoctorServicesRequestVersion)
+            {
+                previousDoctorServicesError = ex.Message;
+            }
+        }
+        finally
+        {
+            if (requestVersion == previousDoctorServicesRequestVersion)
+            {
+                loadingPreviousDoctorServices = false;
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+    }
+
+    private void CloseDoctorServicesModal()
+    {
+        previousDoctorServicesRequestVersion++;
+        showDoctorServicesModal = false;
+        selectedServicesBooking = null;
+        previousDoctorServices = null;
+        previousDoctorServicesError = null;
+        loadingPreviousDoctorServices = false;
+        doctorServicesList.Clear();
+    }
+
+    private void AddDoctorServiceRow()
+    {
+        int initialServiceId = doctorServiceTypes.FirstOrDefault()?.service_id ?? 0;
+        doctorServicesList.Add(new OPRegistrationModel.ComboRegistrationItemRequest
+        {
+            item_type = "SERVICE",
+            service_id = initialServiceId > 0 ? initialServiceId : null,
+            amount = GetDoctorDefaultServiceAmount(initialServiceId > 0 ? initialServiceId : null)
+        });
+    }
+
+    private void RemoveDoctorServiceRow(int index)
+    {
+        if (index >= 0 && index < doctorServicesList.Count)
+        {
+            doctorServicesList.RemoveAt(index);
+        }
+    }
+
+    private void OnDoctorServiceChanged(int index, ChangeEventArgs e)
+    {
+        if (index >= 0 && index < doctorServicesList.Count && int.TryParse(e.Value?.ToString(), out int serviceId))
+        {
+            doctorServicesList[index].service_id = serviceId > 0 ? serviceId : null;
+            doctorServicesList[index].amount = GetDoctorDefaultServiceAmount(serviceId > 0 ? serviceId : null);
+        }
+    }
+
+    private void OnDoctorServiceAmountChanged(int index, ChangeEventArgs e)
+    {
+        if (index >= 0 && index < doctorServicesList.Count)
+        {
+            var value = e.Value?.ToString();
+            if (double.TryParse(value, out var amount))
+            {
+                doctorServicesList[index].amount = amount;
+            }
+            else if (string.IsNullOrWhiteSpace(value))
+            {
+                doctorServicesList[index].amount = null;
+            }
+        }
+    }
+
+    private async Task SubmitDoctorServicesAsync()
+    {
+        if (selectedServicesBooking == null || savingDoctorServices)
+        {
+            return;
+        }
+
+        var items = doctorServicesList
+            .Where(item => item.service_id.HasValue && item.service_id.Value > 0)
+            .Select(item => new OPRegistrationModel.ComboRegistrationItemRequest
+            {
+                item_type = "SERVICE",
+                service_id = item.service_id,
+                amount = item.amount
+            })
+            .ToList();
+
+        if (!items.Any())
+        {
+            ToastService.ShowWarning("Please select at least one service to add.");
+            return;
+        }
+
+        savingDoctorServices = true;
+        try
+        {
+            int? branchCode = TenantState.BranchCode ?? TenantState.UserData?.BranchCode;
+            int? counterCode = TenantState.CounterCode ?? TenantState.UserData?.CounterCode;
+
+            var request = new OPRegistrationModel.AddServicesToOpRequest
+            {
+                op_id = selectedServicesBooking.op_id,
+                op_no = selectedServicesBooking.op_no,
+                items = items,
+                enteredbhcode = branchCode.HasValue && branchCode.Value > 0 ? branchCode.Value : 1,
+                cntcode = counterCode.HasValue && counterCode.Value > 0 ? counterCode.Value : 1,
+                usercode = await ResolveVitalsUserCodeAsync()
+            };
+
+            var response = await BookingService.AddServicesToOpAsync(request);
+            if (TryParseDoctorServicesResponse(response, out var errorMessage))
+            {
+                ToastService.ShowSuccess("Services added successfully!");
+                CloseDoctorServicesModal();
+                await RefreshActiveTabQueue();
+            }
+            else
+            {
+                ToastService.ShowError($"Failed to add services: {errorMessage ?? response}");
+            }
+        }
+        catch (Exception ex)
+        {
+            ToastService.ShowError($"Error adding services: {ex.Message}");
+        }
+        finally
+        {
+            savingDoctorServices = false;
+        }
+    }
+
+    private static bool TryParseDoctorServicesResponse(string? result, out string? errorMessage)
+    {
+        errorMessage = null;
+        if (string.IsNullOrWhiteSpace(result))
+        {
+            errorMessage = "Empty response received from server.";
+            return false;
+        }
+
+        var trimmed = result.Trim();
+        if (trimmed.StartsWith("Error|", StringComparison.OrdinalIgnoreCase))
+        {
+            errorMessage = trimmed.Substring(6);
+            return false;
+        }
+
+        if (trimmed.StartsWith("{", StringComparison.Ordinal))
+        {
+            try
+            {
+                using var document = System.Text.Json.JsonDocument.Parse(trimmed);
+                if (document.RootElement.TryGetProperty("success", out var success) &&
+                    success.ValueKind == System.Text.Json.JsonValueKind.False)
+                {
+                    errorMessage = document.RootElement.TryGetProperty("message", out var message)
+                        ? message.GetString()
+                        : "Request failed.";
+                    return false;
+                }
+            }
+            catch
+            {
+                errorMessage = "Invalid response received from server.";
+                return false;
+            }
+        }
+
+        return !trimmed.StartsWith("Failed", StringComparison.OrdinalIgnoreCase);
     }
 
     private async Task UpdateDoctorOpStatusAsync(DoctorBookingListModel booking, string? newStatus)
@@ -4298,6 +4826,11 @@
                 SelectPatientFromDropdown(filteredPatientsForDropdown[activeDropdownIndex]);
             }
         }
+    }
+
+    private void ToggleOpActionDropdown(Guid opId)
+    {
+        activeDropdownOpId = activeDropdownOpId == opId ? null : opId;
     }
 
     private void ToggleDropdown(Guid ipId)

@@ -240,19 +240,7 @@
         <div class="patient-details-horizontal">
             <div class="patient-info-item">
                 <span class="info-label">Patient Name</span>
-                <span class="info-value">
-                    @(string.IsNullOrWhiteSpace(billModel.patient_name) 
-                        ? "-" 
-                        : (billModel.patient_name.StartsWith("Mr.", StringComparison.OrdinalIgnoreCase) ||
-                           billModel.patient_name.StartsWith("Mrs.", StringComparison.OrdinalIgnoreCase) ||
-                           billModel.patient_name.StartsWith("Ms.", StringComparison.OrdinalIgnoreCase) ||
-                           billModel.patient_name.StartsWith("Dr.", StringComparison.OrdinalIgnoreCase) ||
-                           billModel.patient_name.StartsWith("Mast.", StringComparison.OrdinalIgnoreCase) ||
-                           string.IsNullOrWhiteSpace(patientPrefix) ||
-                           billModel.patient_name.StartsWith(patientPrefix, StringComparison.OrdinalIgnoreCase))
-                            ? billModel.patient_name 
-                            : $"{patientPrefix} {billModel.patient_name}")
-                </span>
+                <span class="info-value">@GetPatientDisplayName()</span>
             </div>
             <div class="patient-info-item">
                 <span class="info-label">UHID</span>
@@ -1969,25 +1957,12 @@
             selectedIpNo = "-";
         }
 
-        // Detect name prefix
-        if (!string.IsNullOrWhiteSpace(billModel.patient_name))
-        {
-            var spaceIdx = billModel.patient_name.IndexOf(' ');
-            if (spaceIdx > 0)
-            {
-                var prefix = billModel.patient_name.Substring(0, spaceIdx);
-                if (prefix is "Mr." or "Ms." or "Mrs." or "Dr." or "Mast." or "Baby")
-                {
-                    patientPrefix = prefix;
-                    OnPrefixChanged();
-                }
-            }
-        }
-
         // Apply cached customer demographics if present
+        var cachedCust = billModel.custid > 0
+            ? allCustomersCache?.FirstOrDefault(c => c.custid == billModel.custid)
+            : null;
         if (billModel.custid > 0)
         {
-            var cachedCust = allCustomersCache?.FirstOrDefault(c => c.custid == billModel.custid);
             if (cachedCust != null)
             {
                 if (!string.IsNullOrWhiteSpace(cachedCust.gender)) billModel.gender = cachedCust.gender;
@@ -2005,6 +1980,7 @@
                 }
             }
         }
+        SetPatientPrefix(billModel.patient_name, cachedCust?.nametitile, billModel.gender);
 
         patientSearchQuery = string.IsNullOrWhiteSpace(billModel.patient_name)
             ? $"CUST-{billModel.custid}"
@@ -2023,7 +1999,10 @@
         StateHasChanged();
 
         // 2. Fetch demographic details asynchronously if not already in cache
-        if (billModel.custid > 0 && (allCustomersCache == null || !allCustomersCache.Any(c => c.custid == billModel.custid)))
+        var selectedCustomer = billModel.custid > 0
+            ? allCustomersCache?.FirstOrDefault(c => c.custid == billModel.custid)
+            : null;
+        if (billModel.custid > 0 && (selectedCustomer == null || string.IsNullOrWhiteSpace(selectedCustomer.nametitile)))
         {
             _ = Task.Run(async () =>
             {
@@ -2035,6 +2014,7 @@
                         await InvokeAsync(() =>
                         {
                             if (!string.IsNullOrWhiteSpace(cust.gender)) billModel.gender = cust.gender;
+                            SetPatientPrefix(billModel.patient_name, cust.nametitile, billModel.gender);
                             billModel.ageyears = cust.ageyears.ToString();
                             billModel.agemonths = cust.agemonths.ToString();
                             billModel.agedays = cust.agedays.ToString();
@@ -2101,6 +2081,7 @@
                 custcode = savedPatient.custcode,
                 name = savedPatient.name,
                 namewithinitials = savedPatient.namewithinitials,
+                nametitile = savedPatient.nametitile,
                 mobile = savedPatient.mobile,
                 gender = savedPatient.gender,
                 ageyears = savedPatient.ageyears,
@@ -2628,6 +2609,7 @@
         billModel.patient_name = string.IsNullOrEmpty(pat.namewithinitials) ? pat.name : pat.namewithinitials;
         billModel.mobileno = pat.mobile;
         billModel.gender = pat.gender;
+        SetPatientPrefix(billModel.patient_name, pat.nametitile, pat.gender);
         billModel.ageyears = pat.ageyears.ToString();
         billModel.agemonths = pat.agemonths.ToString();
         billModel.agedays = pat.agedays.ToString();
@@ -3061,15 +3043,20 @@
                         }
                     }
 
-                    string patName = billResp.patient_name;
-                    if (string.IsNullOrWhiteSpace(patName) || patName.StartsWith("Patient ID", StringComparison.OrdinalIgnoreCase))
+                    decimal resolvedCustId = billResp.custid ?? (reg != null ? reg.custid : 0);
+                    var customerDetails = resolvedCustId > 0
+                        ? allCustomersCache?.FirstOrDefault(c => c.custid == resolvedCustId)
+                        : null;
+                    if (resolvedCustId > 0 &&
+                        (customerDetails == null || string.IsNullOrWhiteSpace(customerDetails.nametitile)))
                     {
-                        var custMatch = await FetchCustomerByIdAsync(billResp.custid ?? 0);
-                        if (custMatch != null)
-                        {
-                            var resolved = string.IsNullOrEmpty(custMatch.namewithinitials) ? custMatch.name : custMatch.namewithinitials;
-                            if (!string.IsNullOrWhiteSpace(resolved)) patName = resolved;
-                        }
+                        customerDetails = await FetchCustomerByIdAsync(resolvedCustId);
+                    }
+                    string patName = billResp.patient_name;
+                    if ((string.IsNullOrWhiteSpace(patName) || patName.StartsWith("Patient ID", StringComparison.OrdinalIgnoreCase)) && customerDetails != null)
+                    {
+                        var resolved = string.IsNullOrEmpty(customerDetails.namewithinitials) ? customerDetails.name : customerDetails.namewithinitials;
+                        if (!string.IsNullOrWhiteSpace(resolved)) patName = resolved;
                     }
 
                     billModel = new HmsBillModel
@@ -3078,10 +3065,10 @@
                         bill_no = billResp.bill_no,
                         op_id = billResp.op_id, 
                         ip_id = billResp.ip_id,
-                        custid = billResp.custid ?? (reg != null ? (long)reg.custid : 0),
+                        custid = resolvedCustId,
                         patient_name = patName,
                         mobileno = billResp.mobileno,
-                        gender = billResp.gender,
+                        gender = string.IsNullOrWhiteSpace(billResp.gender) ? customerDetails?.gender : billResp.gender,
                         dateofbirth = billResp.dateofbirth,
                         ageyears = billResp.ageyears,
                         dcode = resolvedDcode,
@@ -3146,18 +3133,7 @@
                         }
                     }
 
-                    if (billModel.patient_name != null)
-                    {
-                        var spaceIndex = billModel.patient_name.IndexOf(' ');
-                        if (spaceIndex > 0)
-                        {
-                            var potentialPrefix = billModel.patient_name.Substring(0, spaceIndex);
-                            if (potentialPrefix == "Mr." || potentialPrefix == "Ms." || potentialPrefix == "Mrs." || potentialPrefix == "Dr.")
-                            {
-                                patientPrefix = potentialPrefix;
-                            }
-                        }
-                    }
+                    SetPatientPrefix(billModel.patient_name, customerDetails?.nametitile, billModel.gender);
 
                     if (!string.IsNullOrEmpty(billModel.dateofbirth) && DateOnly.TryParse(billModel.dateofbirth, out var parsedDob))
                     {
@@ -3199,15 +3175,19 @@
                     {
                         billModel = existingBill;
                         ResolveBillPaymodes(null);
-                        if (string.IsNullOrWhiteSpace(billModel.patient_name) || billModel.patient_name.StartsWith("Patient ID", StringComparison.OrdinalIgnoreCase))
+                        var customerDetails = billModel.custid > 0
+                            ? allCustomersCache?.FirstOrDefault(c => c.custid == billModel.custid)
+                            : null;
+                        if (billModel.custid > 0 && (customerDetails == null || string.IsNullOrWhiteSpace(customerDetails.nametitile)))
                         {
-                            var custMatch = await FetchCustomerByIdAsync(billModel.custid);
-                            if (custMatch != null)
-                            {
-                                var resolved = string.IsNullOrEmpty(custMatch.namewithinitials) ? custMatch.name : custMatch.namewithinitials;
-                                if (!string.IsNullOrWhiteSpace(resolved)) billModel.patient_name = resolved;
-                            }
+                            customerDetails = await FetchCustomerByIdAsync(billModel.custid);
                         }
+                        if ((string.IsNullOrWhiteSpace(billModel.patient_name) || billModel.patient_name.StartsWith("Patient ID", StringComparison.OrdinalIgnoreCase)) && customerDetails != null)
+                        {
+                            var resolved = string.IsNullOrEmpty(customerDetails.namewithinitials) ? customerDetails.name : customerDetails.namewithinitials;
+                            if (!string.IsNullOrWhiteSpace(resolved)) billModel.patient_name = resolved;
+                        }
+                        if (string.IsNullOrWhiteSpace(billModel.gender)) billModel.gender = customerDetails?.gender;
 
                         var regMatch = allRegistrations.FirstOrDefault(r => r.op_id == opId || r.booking_id == opId);
                         selectedOpNo = regMatch?.op_no ?? billModel.op_id;
@@ -3230,18 +3210,7 @@
                             }
                         }
                         
-                        if (billModel.patient_name != null)
-                        {
-                            var spaceIndex = billModel.patient_name.IndexOf(' ');
-                            if (spaceIndex > 0)
-                            {
-                                var potentialPrefix = billModel.patient_name.Substring(0, spaceIndex);
-                                if (potentialPrefix == "Mr." || potentialPrefix == "Ms." || potentialPrefix == "Mrs." || potentialPrefix == "Dr.")
-                                {
-                                    patientPrefix = potentialPrefix;
-                                }
-                            }
-                        }
+                        SetPatientPrefix(billModel.patient_name, customerDetails?.nametitile, billModel.gender);
 
                         if (!string.IsNullOrEmpty(billModel.dateofbirth) && DateOnly.TryParse(billModel.dateofbirth, out var parsedDob))
                         {
@@ -3344,6 +3313,7 @@
                 billModel.dcode = reg.dcode;
                 billModel.consultantdcode = reg.dcode;
 
+                SetPatientPrefix(patientName, custMatch?.nametitile, billModel.gender);
                 patientSearchQuery = $"{patientName} (CUST-{reg.custid})";
                 selectedPatientBadgeVisible = true;
                 showPatientDropdown = false;
@@ -3409,6 +3379,7 @@
                         }
                     }
 
+                    SetPatientPrefix(billModel.patient_name, custMatch?.nametitile, billModel.gender);
                     patientSearchQuery = string.IsNullOrWhiteSpace(billModel.patient_name)
                         ? $"CUST-{ipMatch.custid}"
                         : $"{billModel.patient_name} (CUST-{ipMatch.custid})";
@@ -4057,6 +4028,7 @@
                         namewithinitials = p.namewithinitials,
                         mobile = p.mobile,
                         gender = p.gender,
+                        nametitile = p.nametitile,
                         ageyears = p.ageyears,
                         agemonths = p.agemonths,
                         agedays = p.agedays,
@@ -4168,6 +4140,12 @@
         billModel.mobileno = mobile;
         billModel.consultantdcode = reg.dcode;
         billModel.dcode = reg.dcode;
+        var customer = allCustomersCache?.FirstOrDefault(c => c.custid == reg.custid);
+        if (customer != null && !string.IsNullOrWhiteSpace(customer.gender))
+        {
+            billModel.gender = customer.gender;
+        }
+        SetPatientPrefix(name, customer?.nametitile, billModel.gender);
 
         patientSearchQuery = $"{name} (CUST-{reg.custid})";
         selectedPatientBadgeVisible = true;
@@ -4207,6 +4185,68 @@
         {
             billModel.gender = "Female";
         }
+    }
+
+    private static string? NormalizePatientPrefix(string? value)
+    {
+        var prefix = value?.Trim().TrimEnd('.').Trim();
+        if (string.IsNullOrWhiteSpace(prefix)) return null;
+
+        if (prefix.Equals("MR", StringComparison.OrdinalIgnoreCase)) return "Mr.";
+        if (prefix.Equals("MRS", StringComparison.OrdinalIgnoreCase)) return "Mrs.";
+        if (prefix.Equals("MS", StringComparison.OrdinalIgnoreCase) || prefix.Equals("MISS", StringComparison.OrdinalIgnoreCase)) return "Ms.";
+        if (prefix.Equals("DR", StringComparison.OrdinalIgnoreCase)) return "Dr.";
+        if (prefix.Equals("MAST", StringComparison.OrdinalIgnoreCase) || prefix.Equals("MASTER", StringComparison.OrdinalIgnoreCase)) return "Mast.";
+        if (prefix.Equals("BABY", StringComparison.OrdinalIgnoreCase)) return "Baby";
+        return null;
+    }
+
+    private static string? GetPrefixFromName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return null;
+        var firstPart = name.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+        return NormalizePatientPrefix(firstPart);
+    }
+
+    private void SetPatientPrefix(string? name, string? title = null, string? gender = null)
+    {
+        var namePrefix = GetPrefixFromName(name);
+        var genderValue = gender?.Trim();
+        var genderPrefix = string.Equals(genderValue, "F", StringComparison.OrdinalIgnoreCase) ||
+                           string.Equals(genderValue, "Female", StringComparison.OrdinalIgnoreCase)
+            ? "Mrs."
+            : string.Equals(genderValue, "M", StringComparison.OrdinalIgnoreCase) ||
+              string.Equals(genderValue, "Male", StringComparison.OrdinalIgnoreCase)
+                ? "Mr."
+                : null;
+
+        patientPrefix = NormalizePatientPrefix(title)
+            ?? (namePrefix is "Dr." or "Mast." or "Baby" ? namePrefix : null)
+            ?? genderPrefix
+            ?? namePrefix
+            ?? string.Empty;
+
+        if (!string.IsNullOrWhiteSpace(patientPrefix))
+        {
+            OnPrefixChanged();
+        }
+    }
+
+    private string GetPatientDisplayName()
+    {
+        var name = billModel.patient_name?.Trim();
+        if (string.IsNullOrWhiteSpace(name)) return "-";
+
+        var embeddedPrefix = GetPrefixFromName(name);
+        if (embeddedPrefix != null)
+        {
+            var firstSpace = name.IndexOf(' ');
+            name = firstSpace >= 0 ? name.Substring(firstSpace + 1).Trim() : string.Empty;
+        }
+
+        if (string.IsNullOrWhiteSpace(name)) return "-";
+        var displayPrefix = string.IsNullOrWhiteSpace(patientPrefix) ? embeddedPrefix : patientPrefix;
+        return string.IsNullOrWhiteSpace(displayPrefix) ? name : $"{displayPrefix} {name}";
     }
 
     private int activeTestIndex = -1;
