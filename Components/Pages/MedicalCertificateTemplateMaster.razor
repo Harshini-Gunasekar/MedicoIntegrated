@@ -1,0 +1,1194 @@
+@page "/medical-certificate-template-master"
+@rendermode InteractiveServer
+
+@using System.Globalization
+@using System.Net.Http
+@using System.Text
+@using System.Text.Json
+@using Booking.Models
+@using Booking.Services
+@using medico_backend.Model
+@inject IHttpClientFactory HttpClientFactory
+@inject SharedComponents.Rcl.Services.TenantSessionState TenantState
+@inject Microsoft.AspNetCore.Components.Server.ProtectedBrowserStorage.ProtectedLocalStorage SessionStorage
+@inject RoleMasterService RoleService
+@inject ToastService ToastService
+@inject NavigationManager Navigation
+@inject Microsoft.JSInterop.IJSRuntime JS
+
+<div class="medical-certificate-master">
+    <header class="medical-certificate-header">
+        <div>
+            <span class="medical-certificate-eyebrow">Doctor Masters</span>
+            <h1>Medical Certificate Template</h1>
+            <p>Create reusable certificates and insert supported placeholders into the content.</p>
+        </div>
+        @if (hasCreateRight)
+        {
+            <button type="button" class="medical-certificate-primary" @onclick="StartNewTemplate" disabled="@isLoading">
+                <i class="bi bi-plus-lg"></i>
+                New Template
+            </button>
+        }
+    </header>
+
+    @if (!string.IsNullOrWhiteSpace(pageError))
+    {
+        <div class="medical-certificate-alert" role="alert">@pageError</div>
+    }
+
+    @if (isLoading)
+    {
+        <div class="medical-certificate-state">Loading medical certificate templates...</div>
+    }
+    else
+    {
+        <section class="medical-certificate-toolbar">
+            <label class="medical-certificate-search">
+                <span>Search templates</span>
+                <input @bind="searchText" @bind:event="oninput" placeholder="Search by template name" />
+            </label>
+            <label>
+                <span>Certificate type</span>
+                <select @bind="selectedType" @bind:after="LoadTemplatesAsync">
+                    <option value="">All types</option>
+                    @foreach (var type in CertificateTypes)
+                    {
+                        <option value="@type">@GetTypeLabel(type)</option>
+                    }
+                </select>
+            </label>
+            <label class="medical-certificate-active-filter">
+                <input type="checkbox" @bind="includeInactive" @bind:after="LoadTemplatesAsync" />
+                Include inactive
+            </label>
+        </section>
+
+        <section class="medical-certificate-list">
+            @if (loadingTemplates)
+            {
+                <div class="medical-certificate-state">Loading templates...</div>
+            }
+            else if (!FilteredTemplates.Any())
+            {
+                <div class="medical-certificate-state">
+                    <i class="bi bi-file-earmark-medical"></i>
+                    <strong>No templates found</strong>
+                    <span>Create a template or change the current filters.</span>
+                </div>
+            }
+            else
+            {
+                <div class="medical-certificate-table-wrap">
+                    <table class="medical-certificate-table">
+                        <thead>
+                            <tr>
+                                <th>Template name</th>
+                                <th>Type</th>
+                                <th>Version</th>
+                                <th>Status</th>
+                                <th>Updated</th>
+                                <th class="medical-certificate-actions-heading">Actions</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var template in FilteredTemplates)
+                            {
+                                <tr>
+                                    <td>
+                                        <strong>@template.template_name</strong>
+                                        @if (template.is_default)
+                                        {
+                                            <span class="medical-certificate-default">Default</span>
+                                        }
+                                    </td>
+                                    <td>@GetTypeLabel(template.certificate_type)</td>
+                                    <td>v@template.template_version</td>
+                                    <td>
+                                        <span class="medical-certificate-status @(template.is_active ? "is-active" : "is-inactive")">
+                                            @(template.is_active ? "Active" : "Inactive")
+                                        </span>
+                                    </td>
+                                    <td>@FormatDate(template.updated_at)</td>
+                                    <td class="medical-certificate-row-actions">
+                                        @if (template.is_active)
+                                        {
+                                            <button type="button" class="medical-certificate-generate-action" title="Create a certificate for a patient" @onclick="() => OpenPatientCertificateAsync(template)">
+                                                <i class="bi bi-person-vcard"></i>
+                                                <span>For patient</span>
+                                            </button>
+                                        }
+                                        @if (hasEditRight)
+                                        {
+                                            <button type="button" title="Edit template" aria-label="Edit template" @onclick="() => EditTemplateAsync(template.template_id)">
+                                                <i class="bi bi-pencil"></i>
+                                            </button>
+                                            @if (!template.is_default)
+                                            {
+                                                <button type="button" title="Set as default" aria-label="Set as default" @onclick="() => SetDefaultAsync(template)">
+                                                    <i class="bi bi-star"></i>
+                                                </button>
+                                            }
+                                        }
+                                        @if (hasDeleteRight)
+                                        {
+                                            <button type="button" class="delete-action" title="Delete template" aria-label="Delete template" @onclick="() => DeleteTemplateAsync(template)">
+                                                <i class="bi bi-trash"></i>
+                                            </button>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        </section>
+    }
+</div>
+
+@if (showEditor)
+{
+    <div class="medical-certificate-backdrop" @onclick="CloseEditor">
+        <section class="medical-certificate-dialog" role="dialog" aria-modal="true" aria-labelledby="medical-certificate-dialog-title" @onclick:stopPropagation="true">
+            <header class="medical-certificate-dialog-header">
+                <div>
+                    <span>@(editingTemplateId.HasValue ? "Update reusable certificate" : "Create reusable certificate")</span>
+                    <h2 id="medical-certificate-dialog-title">@(editingTemplateId.HasValue ? "Edit Template" : "New Template")</h2>
+                </div>
+                <button type="button" class="medical-certificate-close" aria-label="Close" @onclick="CloseEditor">×</button>
+            </header>
+
+            <div class="medical-certificate-dialog-body">
+                <div class="medical-certificate-fields">
+                    <label>
+                        Template name * <em></em>
+                        <input @bind="templateName" maxlength="200" placeholder="e.g. Sickness Certificate - Standard" />
+                    </label>
+                    <label>
+                        Certificate type
+                        <select @bind="certificateType">
+                            @foreach (var type in CertificateTypes)
+                            {
+                                <option value="@type">@GetTypeLabel(type)</option>
+                            }
+                        </select>
+                    </label>
+                </div>
+
+                <div class="medical-certificate-content-label">
+                    <span>Certificate content <em>*</em></span>
+                    <p>Format your certificate using the toolbar. Insert supported placeholders where patient or doctor details should appear.</p>
+                    <SFRichTextEditor @bind-Value="templateContent" Placeholder="Write the certificate content..." ClassName="medical-certificate-rich-editor" />
+                </div>
+
+                <section class="medical-certificate-placeholders">
+                    <div class="medical-certificate-section-heading">
+                        <div>
+                            <h3>Supported placeholders</h3>
+                            <p>Select a placeholder to add it at the end of the certificate content.</p>
+                        </div>
+                    </div>
+                    @if (placeholders.Count == 0)
+                    {
+                        <p class="medical-certificate-placeholder-empty">Placeholder list is unavailable.</p>
+                    }
+                    else
+                    {
+                        <div class="medical-certificate-placeholder-list">
+                            @foreach (var placeholder in placeholders)
+                            {
+                                <button type="button" title="@placeholder.description" @onclick="() => InsertPlaceholder(placeholder.placeholder)">
+                                    <code>@placeholder.placeholder</code>
+                                    <span>@placeholder.description</span>
+                                </button>
+                            }
+                        </div>
+                    }
+                </section>
+
+                <details class="medical-certificate-sample-preview">
+                    <summary>Optional sample preview</summary>
+                    <div class="medical-certificate-section-heading">
+                        <div>
+                            <h3>Preview with sample details</h3>
+                            <p>Preview uses the unsaved HTML and sample data; it does not save the template.</p>
+                        </div>
+                        <button type="button" class="medical-certificate-secondary" @onclick="PreviewTemplateAsync" disabled="@previewing">
+                            <i class="bi bi-eye"></i>
+                            @(previewing ? "Previewing..." : "Preview")
+                        </button>
+                    </div>
+                    <div class="medical-certificate-preview-fields">
+                        <label>Patient name<input @bind="previewPatientName" /></label>
+                        <label>Age<input @bind="previewAge" /></label>
+                        <label>Gender<input @bind="previewGender" /></label>
+                        <label>Doctor name<input @bind="previewDoctorName" /></label>
+                        <label>Diagnosis<input @bind="previewDiagnosis" /></label>
+                        <label>Issue date<input type="date" @bind="certificateDate" @bind:format="yyyy-MM-dd" /></label>
+                        <label>Medical leave from date<input type="date" @bind="fromDate" @bind:format="yyyy-MM-dd" /></label>
+                        <label>Medical leave to date<input type="date" @bind="toDate" @bind:format="yyyy-MM-dd" /></label>
+                        <label class="medical-certificate-preview-remarks">Remarks<textarea @bind="previewRemarks" rows="2"></textarea></label>
+                    </div>
+                    @if (!string.IsNullOrWhiteSpace(previewHtml))
+                    {
+                        <div class="medical-certificate-preview-result">
+                            <span>Rendered preview</span>
+                            <iframe title="Medical certificate preview" sandbox="" srcdoc="@previewHtml"></iframe>
+                        </div>
+                    }
+                </details>
+
+                <div class="medical-certificate-options">
+                    <label><input type="checkbox" @bind="isDefault" /> Set as default for this type</label>
+                    <label><input type="checkbox" @bind="isActive" /> Active</label>
+                </div>
+            </div>
+
+            <footer class="medical-certificate-dialog-footer">
+                <button type="button" class="medical-certificate-secondary" @onclick="CloseEditor" disabled="@saving">Cancel</button>
+                @if (editingTemplateId.HasValue ? hasEditRight : hasCreateRight)
+                {
+                    <button type="button" class="medical-certificate-primary" @onclick="SaveTemplateAsync" disabled="@saving">
+                        <i class="bi bi-save"></i>
+                        @(saving ? "Saving..." : "Save Template")
+                    </button>
+                }
+            </footer>
+        </section>
+    </div>
+}
+
+@if (showPatientCertificate)
+{
+    <div class="medical-certificate-backdrop" @onclick="ClosePatientCertificate">
+        <section class="medical-certificate-dialog medical-certificate-patient-dialog" role="dialog" aria-modal="true" aria-labelledby="medical-certificate-patient-title" @onclick:stopPropagation="true">
+            <header class="medical-certificate-dialog-header">
+                <div>
+                    <span>Generate a certificate for a selected patient</span>
+                    <h2 id="medical-certificate-patient-title">@certificateTemplate?.template_name</h2>
+                </div>
+                <button type="button" class="medical-certificate-close" aria-label="Close" @onclick="ClosePatientCertificate">×</button>
+            </header>
+
+            <div class="medical-certificate-dialog-body">
+                @if (loadingCertificateReferences)
+                {
+                    <div class="medical-certificate-state medical-certificate-reference-loading">Loading patients and doctors...</div>
+                }
+                else
+                {
+                    <section class="medical-certificate-patient-picker">
+                        <label for="medical-certificate-patient-search">Patient <em>*</em></label>
+                        <input id="medical-certificate-patient-search"
+                               value="@patientSearchText"
+                               @oninput="OnPatientSearchInput"
+                               @onfocus="ShowPatientSearchResults"
+                               placeholder="Search by patient name, UHID, or mobile" />
+                        @if (showPatientSearchResults)
+                        {
+                            <div class="medical-certificate-patient-results">
+                                @if (!FilteredCertificatePatients.Any())
+                                {
+                                    <span class="medical-certificate-no-patients">No matching patients found.</span>
+                                }
+                                else
+                                {
+                                    @foreach (var patient in FilteredCertificatePatients)
+                                    {
+                                        <button type="button" @onclick="() => SelectCertificatePatient(patient)">
+                                            <strong>@GetPatientName(patient)</strong>
+                                            <span>@GetPatientCode(patient)@(string.IsNullOrWhiteSpace(patient.mobile) ? "" : $" · {patient.mobile}")</span>
+                                        </button>
+                                    }
+                                }
+                            </div>
+                        }
+                        @if (selectedCertificatePatient is not null)
+                        {
+                            <div class="medical-certificate-selected-patient">
+                                <div>
+                                    <strong>@GetPatientName(selectedCertificatePatient)</strong>
+                                    <span>UHID: @GetPatientCode(selectedCertificatePatient)</span>
+                                </div>
+                                <span>@GetPatientAge(selectedCertificatePatient)@(string.IsNullOrWhiteSpace(selectedCertificatePatient.gender) ? "" : $" · {selectedCertificatePatient.gender}")</span>
+                            </div>
+                        }
+                    </section>
+
+                    @if (certificatePatients.Count == 0)
+                    {
+                        <p class="medical-certificate-reference-empty">No patient records are available for this tenant.</p>
+                    }
+
+                    <div class="medical-certificate-patient-fields">
+                        <label>
+                            Doctor <em>*</em>
+                            <select @bind="selectedDoctorDcode">
+                                <option value="">Select doctor</option>
+                                @foreach (var doctor in certificateDoctors)
+                                {
+                                    <option value="@doctor.dcode">@GetDoctorName(doctor)</option>
+                                }
+                            </select>
+                        </label>
+                        <label>Certificate date<input type="date" @bind="patientCertificateDate" @bind:format="yyyy-MM-dd" /></label>
+                        <label>From date<input type="date" @bind="patientFromDate" @bind:format="yyyy-MM-dd" /></label>
+                        <label>To date<input type="date" @bind="patientToDate" @bind:format="yyyy-MM-dd" /></label>
+                        <label>Diagnosis<input @bind="patientDiagnosis" placeholder="Enter diagnosis" /></label>
+                        <label class="medical-certificate-patient-remarks">Remarks<textarea @bind="patientRemarks" rows="3" placeholder="Additional certificate details"></textarea></label>
+                    </div>
+
+                    @if (certificateDoctors.Count == 0)
+                    {
+                        <p class="medical-certificate-reference-empty">No active doctors were returned. Add a doctor in Doctor Master before generating a certificate.</p>
+                    }
+
+                    @if (!string.IsNullOrWhiteSpace(certificatePreviewHtml))
+                    {
+                        <div class="medical-certificate-preview-result">
+                            <span>Patient certificate preview</span>
+                            <iframe title="Patient medical certificate preview" sandbox="" srcdoc="@certificatePreviewHtml"></iframe>
+                        </div>
+                    }
+                }
+            </div>
+
+            <footer class="medical-certificate-dialog-footer">
+                <button type="button" class="medical-certificate-secondary" @onclick="ClosePatientCertificate" disabled="@certificatePreviewing">Close</button>
+                @if (!string.IsNullOrWhiteSpace(certificatePreviewHtml))
+                {
+                    <button type="button" class="medical-certificate-secondary" @onclick="DownloadPatientCertificateAsync">
+                        <i class="bi bi-download"></i>
+                        Print / Save as PDF
+                    </button>
+                }
+                <button type="button" class="medical-certificate-primary" @onclick="PreviewPatientCertificateAsync" disabled="@(!CanPreviewPatientCertificate || certificatePreviewing)">
+                    <i class="bi bi-eye"></i>
+                    @(certificatePreviewing ? "Preparing..." : "Preview Certificate")
+                </button>
+            </footer>
+        </section>
+    </div>
+}
+
+@code {
+    private static readonly string[] CertificateTypes =
+        { "SICKNESS", "FITNESS", "MEDICAL_LEAVE", "ATTENDANCE", "GENERAL" };
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
+
+    private readonly List<MedicalCertificateModel.CertificateTemplate> templates = new();
+    private readonly List<MedicalCertificateModel.CertificatePlaceholderItem> placeholders = new();
+    private List<SharedComponents.Rcl.Models.CustomerModel> certificatePatients = new();
+    private List<DoctorMasterModel> certificateDoctors = new();
+    private MedicalCertificateModel.CertificateTemplate? certificateTemplate;
+    private SharedComponents.Rcl.Models.CustomerModel? selectedCertificatePatient;
+    private int? selectedDoctorDcode;
+    private string patientSearchText = "";
+    private string certificatePreviewHtml = "";
+    private string tenantCode = "";
+    private string authToken = "";
+    private string searchText = "";
+    private string selectedType = "";
+    private string pageError = "";
+    private bool includeInactive;
+    private bool isLoading = true;
+    private bool loadingTemplates;
+    private bool showEditor;
+    private bool showPatientCertificate;
+    private bool saving;
+    private bool previewing;
+    private bool certificatePreviewing;
+    private bool loadingCertificateReferences;
+    private bool certificateReferenceDataLoaded;
+    private bool showPatientSearchResults;
+    private bool hasViewRight;
+    private bool hasCreateRight;
+    private bool hasEditRight;
+    private bool hasDeleteRight;
+    private long? editingTemplateId;
+    private string templateName = "";
+    private string certificateType = "GENERAL";
+    private string templateContent = "";
+    private bool isDefault;
+    private bool isActive = true;
+    private string previewHtml = "";
+    private string previewPatientName = "John Doe";
+    private string previewPatientCode = "UHID-10492";
+    private string previewAge = "34 Y / 2 M / 10 D";
+    private string previewGender = "Male";
+    private string previewDoctorName = "Dr. Rajesh Kumar";
+    private string previewDoctorRegNo = "TNMC-84920";
+    private string previewDiagnosis = "Acute Viral Bronchitis";
+    private string previewRemarks = "Advised strict bed rest and plenty of fluids.";
+    private DateTime certificateDate = DateTime.Today;
+    private DateTime fromDate = DateTime.Today;
+    private DateTime toDate = DateTime.Today.AddDays(6);
+    private DateTime patientCertificateDate = DateTime.Today;
+    private DateTime patientFromDate = DateTime.Today;
+    private DateTime patientToDate = DateTime.Today.AddDays(6);
+    private string patientDiagnosis = "";
+    private string patientRemarks = "";
+
+    private IEnumerable<SharedComponents.Rcl.Models.CustomerModel> FilteredCertificatePatients
+    {
+        get
+        {
+            var matches = certificatePatients.Where(patient =>
+                string.IsNullOrWhiteSpace(patientSearchText) ||
+                (patient.name?.Contains(patientSearchText, StringComparison.OrdinalIgnoreCase) ?? false) ||
+                (patient.namewithinitials?.Contains(patientSearchText, StringComparison.OrdinalIgnoreCase) ?? false) ||
+                (GetPatientCode(patient).Contains(patientSearchText, StringComparison.OrdinalIgnoreCase)) ||
+                (patient.mobile?.Contains(patientSearchText, StringComparison.OrdinalIgnoreCase) ?? false));
+
+            return matches.Take(30);
+        }
+    }
+
+    private bool CanPreviewPatientCertificate =>
+        certificateTemplate is not null &&
+        selectedCertificatePatient is not null &&
+        selectedDoctorDcode.HasValue &&
+        certificateDoctors.Any(doctor => doctor.dcode == selectedDoctorDcode.Value);
+
+    private IEnumerable<MedicalCertificateModel.CertificateTemplate> FilteredTemplates =>
+        templates.Where(template =>
+            (string.IsNullOrWhiteSpace(searchText) ||
+             (template.template_name?.Contains(searchText, StringComparison.OrdinalIgnoreCase) ?? false)) &&
+            (string.IsNullOrWhiteSpace(selectedType) ||
+             string.Equals(template.certificate_type, selectedType, StringComparison.OrdinalIgnoreCase)));
+
+    protected override void OnInitialized()
+    {
+        EvaluateRights();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        if (!RoleService.IsPermissionsLoaded && !UserPermissionHelper.IsAdmin(null, TenantState))
+        {
+            try
+            {
+                var storedPermissions = await SessionStorage.GetAsync<List<RolePermissionItem>>("UserRolePermissions");
+                if (storedPermissions.Success && storedPermissions.Value?.Any() == true)
+                {
+                    RoleService.SetUserPermissions(storedPermissions.Value);
+                }
+                else if (TenantState?.UserCode > 0)
+                {
+                    await RoleService.LoadUserPermissionsAsync(TenantState.UserCode, TenantState.TenantCode);
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Unable to load Medical Certificate Template permissions: {ex.Message}");
+            }
+        }
+
+        EvaluateRights();
+        if (!hasViewRight)
+        {
+            ToastService.ShowError("You do not have permission to access Medical Certificate Template.");
+            Navigation.NavigateTo("/home");
+            return;
+        }
+
+        try
+        {
+            tenantCode = TenantState?.TenantCode ?? "";
+            if (string.IsNullOrWhiteSpace(tenantCode))
+            {
+                var tenantResult = await SessionStorage.GetAsync<string>("tenant_code");
+                tenantCode = tenantResult.Success ? tenantResult.Value ?? "" : "";
+            }
+
+            if (string.IsNullOrWhiteSpace(tenantCode))
+            {
+                throw new InvalidOperationException("Tenant code is unavailable. Sign in again and retry.");
+            }
+
+            var tokenResult = await SessionStorage.GetAsync<string>("authToken");
+            authToken = tokenResult.Success ? tokenResult.Value ?? "" : "";
+            if (string.IsNullOrWhiteSpace(authToken))
+            {
+                authToken = TenantState?.AuthToken ?? "";
+            }
+            if (string.IsNullOrWhiteSpace(authToken))
+            {
+                var storedUser = await SessionStorage.GetAsync<SharedComponents.Rcl.Models.UserDetailsModel>("UserDetails");
+                authToken = storedUser.Success ? storedUser.Value?.AuthToken ?? "" : "";
+            }
+            authToken = NormalizeAuthToken(authToken);
+            if (string.IsNullOrWhiteSpace(authToken))
+            {
+                throw new InvalidOperationException("Authorization token is unavailable. Sign in again and retry.");
+            }
+
+            await Task.WhenAll(LoadPlaceholdersAsync(), LoadTemplatesAsync());
+        }
+        catch (Exception ex)
+        {
+            pageError = ex.Message;
+            ToastService.ShowError($"Failed to load medical certificate templates: {ex.Message}");
+        }
+        finally
+        {
+            isLoading = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private void EvaluateRights()
+    {
+        if (UserPermissionHelper.IsAdmin(null, TenantState))
+        {
+            hasViewRight = hasCreateRight = hasEditRight = hasDeleteRight = true;
+            return;
+        }
+
+        if (RoleService.IsPermissionsLoaded)
+        {
+            hasViewRight = RoleService.HasRoleId(1057) ||
+                RoleService.HasAction("Doctor Portal", "Medical Certificate Template", "View") ||
+                RoleService.HasAction("Doctor Portal", "Prescription Template Master", "View") ||
+                RoleService.HasRoleId(665) ||
+                RoleService.HasRight("Doctor Portal", "Doctors Master");
+            hasCreateRight = RoleService.HasAction("Doctor Portal", "Medical Certificate Template", "Create") ||
+                RoleService.HasAction("Doctor Portal", "Prescription Template Master", "Create") ||
+                RoleService.HasAction("Doctor Portal", "Doctors Master", "Create") ||
+                RoleService.HasRoleId(1058) ||
+                RoleService.HasRoleId(666);
+            hasEditRight = RoleService.HasAction("Doctor Portal", "Medical Certificate Template", "Edit") ||
+                RoleService.HasAction("Doctor Portal", "Prescription Template Master", "Edit") ||
+                RoleService.HasAction("Doctor Portal", "Doctors Master", "Edit") ||
+                RoleService.HasRoleId(1059) ||
+                RoleService.HasRoleId(667);
+            hasDeleteRight = RoleService.HasAction("Doctor Portal", "Medical Certificate Template", "Delete") ||
+                RoleService.HasAction("Doctor Portal", "Prescription Template Master", "Delete") ||
+                RoleService.HasAction("Doctor Portal", "Doctors Master", "Delete") ||
+                RoleService.HasRoleId(1060) ||
+                RoleService.HasRoleId(668);
+            return;
+        }
+
+        var rights = UserPermissionHelper.GetRights(
+            null,
+            TenantState,
+            TenantState?.UserRightsList?.ToList(),
+            "Medical Certificate Template",
+            "Medical_Certificate_Template",
+            "Prescription Template Master",
+            "Prescription_Template_Master",
+            "Doctors Master",
+            "Doctors_Master",
+            "Doctor Master",
+            "Doctor_Master");
+        hasViewRight = rights.View;
+        hasCreateRight = rights.Add;
+        hasEditRight = rights.Edit;
+        hasDeleteRight = rights.Delete;
+    }
+
+    private async Task LoadTemplatesAsync()
+    {
+        if (string.IsNullOrWhiteSpace(tenantCode))
+        {
+            return;
+        }
+
+        loadingTemplates = true;
+        pageError = "";
+        try
+        {
+            var query = new List<string>
+            {
+                $"active_only={(!includeInactive).ToString().ToLowerInvariant()}"
+            };
+            if (!string.IsNullOrWhiteSpace(selectedType))
+            {
+                query.Add($"certificate_type={Uri.EscapeDataString(selectedType)}");
+            }
+
+            using var response = await SendApiRequestAsync(
+                HttpMethod.Get,
+                $"api/MedicalCertificate/templates?{string.Join("&", query)}");
+            var result = await ReadApiDataAsync<List<MedicalCertificateModel.CertificateTemplate>>(response);
+            templates.Clear();
+            templates.AddRange(result);
+        }
+        catch (Exception ex)
+        {
+            pageError = $"Failed to load templates: {ex.Message}";
+            ToastService.ShowError(pageError);
+        }
+        finally
+        {
+            loadingTemplates = false;
+        }
+    }
+
+    private async Task LoadPlaceholdersAsync()
+    {
+        using var response = await SendApiRequestAsync(
+            HttpMethod.Get,
+            "api/MedicalCertificate/placeholders");
+        var result = await ReadApiDataAsync<List<MedicalCertificateModel.CertificatePlaceholderItem>>(response);
+        placeholders.Clear();
+        placeholders.AddRange(result);
+    }
+
+    private async Task EditTemplateAsync(long templateId)
+    {
+        if (!hasEditRight)
+        {
+            return;
+        }
+
+        try
+        {
+            using var response = await SendApiRequestAsync(
+                HttpMethod.Get,
+                $"api/MedicalCertificate/template/{templateId}");
+            var template = await ReadApiDataAsync<MedicalCertificateModel.CertificateTemplate>(response);
+            editingTemplateId = template.template_id;
+            templateName = template.template_name;
+            certificateType = string.IsNullOrWhiteSpace(template.certificate_type) ? "GENERAL" : template.certificate_type;
+            templateContent = template.template_content;
+            isDefault = template.is_default;
+            isActive = template.is_active;
+            previewHtml = "";
+            showEditor = true;
+        }
+        catch (Exception ex)
+        {
+            ToastService.ShowError($"Failed to load template details: {ex.Message}");
+        }
+    }
+
+    private void StartNewTemplate()
+    {
+        if (!hasCreateRight)
+        {
+            return;
+        }
+
+        editingTemplateId = null;
+        templateName = "";
+        certificateType = "GENERAL";
+        templateContent = "<p>This is to certify that <strong>{{patient_name}}</strong>, {{age}}, {{gender}}, was examined by <strong>{{doctor_name}}</strong> on {{visit_date}}.</p><p>Medical leave is advised from <strong>{{from_date}}</strong> to <strong>{{to_date}}</strong>.</p><p>Diagnosis: <strong>{{diagnosis}}</strong></p><p>Remarks: {{remarks}}</p><p>Date of issue: {{issue_date}}</p>";
+        isDefault = false;
+        isActive = true;
+        previewHtml = "";
+        showEditor = true;
+    }
+
+    private async Task SaveTemplateAsync()
+    {
+        if (saving)
+        {
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(templateName) || string.IsNullOrWhiteSpace(templateContent))
+        {
+            ToastService.ShowWarning("Enter a template name and template content.");
+            return;
+        }
+        if (editingTemplateId.HasValue ? !hasEditRight : !hasCreateRight)
+        {
+            ToastService.ShowError("You do not have permission to save this template.");
+            return;
+        }
+
+        saving = true;
+        try
+        {
+            var requestBody = new
+            {
+                template_id = editingTemplateId,
+                template_name = templateName.Trim(),
+                certificate_type = certificateType,
+                template_content = templateContent.Trim(),
+                is_default = isDefault,
+                is_active = isActive
+            };
+            var method = HttpMethod.Post;
+            var path = editingTemplateId.HasValue
+                ? $"api/MedicalCertificate/template/{editingTemplateId.Value}"
+                : "api/MedicalCertificate/template";
+            using var response = await SendApiRequestAsync(method, path, requestBody);
+            var result = await ReadApiActionAsync(response);
+            showEditor = false;
+            await LoadTemplatesAsync();
+            ToastService.ShowSuccess(string.IsNullOrWhiteSpace(result.message)
+                ? "Medical certificate template saved successfully."
+                : result.message);
+        }
+        catch (Exception ex)
+        {
+            ToastService.ShowError($"Failed to save medical certificate template: {ex.Message}");
+        }
+        finally
+        {
+            saving = false;
+        }
+    }
+
+    private async Task SetDefaultAsync(MedicalCertificateModel.CertificateTemplate template)
+    {
+        if (!hasEditRight)
+        {
+            return;
+        }
+
+        try
+        {
+            using var response = await SendApiRequestAsync(
+                HttpMethod.Post,
+                $"api/MedicalCertificate/template/{template.template_id}/set-default");
+            var result = await ReadApiActionAsync(response);
+            await LoadTemplatesAsync();
+            ToastService.ShowSuccess(string.IsNullOrWhiteSpace(result.message)
+                ? "Default template updated successfully."
+                : result.message);
+        }
+        catch (Exception ex)
+        {
+            ToastService.ShowError($"Failed to set the default template: {ex.Message}");
+        }
+    }
+
+    private async Task DeleteTemplateAsync(MedicalCertificateModel.CertificateTemplate template)
+    {
+        if (!hasDeleteRight)
+        {
+            return;
+        }
+
+        var confirmed = await JS.InvokeAsync<bool>(
+            "confirm",
+            $"Delete the medical certificate template '{template.template_name}'?");
+        if (!confirmed)
+        {
+            return;
+        }
+
+        try
+        {
+            using var response = await SendApiRequestAsync(
+                HttpMethod.Get,
+                $"api/MedicalCertificate/template/delete?template_id={template.template_id}");
+            var result = await ReadApiActionAsync(response);
+            await LoadTemplatesAsync();
+            ToastService.ShowSuccess(string.IsNullOrWhiteSpace(result.message)
+                ? "Template deleted successfully."
+                : result.message);
+        }
+        catch (Exception ex)
+        {
+            ToastService.ShowError($"Failed to delete medical certificate template: {ex.Message}");
+        }
+    }
+
+    private async Task OpenPatientCertificateAsync(MedicalCertificateModel.CertificateTemplate template)
+    {
+        certificateTemplate = template;
+        selectedCertificatePatient = null;
+        selectedDoctorDcode = null;
+        patientSearchText = "";
+        showPatientSearchResults = false;
+        certificatePreviewHtml = "";
+        patientCertificateDate = DateTime.Today;
+        patientFromDate = DateTime.Today;
+        patientToDate = DateTime.Today.AddDays(6);
+        patientDiagnosis = "";
+        patientRemarks = "";
+        showPatientCertificate = true;
+
+        if (!certificateReferenceDataLoaded)
+        {
+            await LoadCertificateReferenceDataAsync();
+        }
+    }
+
+    private async Task LoadCertificateReferenceDataAsync()
+    {
+        loadingCertificateReferences = true;
+        try
+        {
+            var patientsTask = GetLabCareApiListAsync<SharedComponents.Rcl.Models.CustomerModel>(
+                "api/Customer/partition?pagenumber=1&pagesize=1000");
+            var doctorsTask = GetApiListAsync<DoctorMasterModel>("api/DoctorMaster/get");
+            await Task.WhenAll(patientsTask, doctorsTask);
+
+            certificatePatients = (await patientsTask)
+                .Where(patient => !patient.deleted)
+                .OrderBy(GetPatientName, StringComparer.CurrentCultureIgnoreCase)
+                .ToList();
+            certificateDoctors = (await doctorsTask)
+                .Where(doctor => !doctor.deleted && doctor.dcode > 0)
+                .OrderBy(doctor => doctor.orderno ?? int.MaxValue)
+                .ThenBy(doctor => doctor.dcode)
+                .ToList();
+            certificateReferenceDataLoaded = true;
+        }
+        catch (Exception ex)
+        {
+            ToastService.ShowError($"Failed to load patient or doctor details: {ex.Message}");
+        }
+        finally
+        {
+            loadingCertificateReferences = false;
+        }
+    }
+
+    private void OnPatientSearchInput(ChangeEventArgs args)
+    {
+        patientSearchText = args.Value?.ToString() ?? "";
+        showPatientSearchResults = true;
+        selectedCertificatePatient = null;
+        selectedDoctorDcode = null;
+        certificatePreviewHtml = "";
+    }
+
+    private void ShowPatientSearchResults()
+    {
+        showPatientSearchResults = true;
+    }
+
+    private void SelectCertificatePatient(SharedComponents.Rcl.Models.CustomerModel patient)
+    {
+        selectedCertificatePatient = patient;
+        patientSearchText = GetPatientName(patient);
+        showPatientSearchResults = false;
+        certificatePreviewHtml = "";
+
+        var linkedDoctorCode = patient.consultantdcode ?? patient.dcode;
+        selectedDoctorDcode = linkedDoctorCode.HasValue &&
+            certificateDoctors.Any(doctor => doctor.dcode == linkedDoctorCode.Value)
+                ? linkedDoctorCode
+                : null;
+    }
+
+    private async Task PreviewPatientCertificateAsync()
+    {
+        if (!CanPreviewPatientCertificate || certificateTemplate is null || selectedCertificatePatient is null)
+        {
+            ToastService.ShowWarning("Select a patient and doctor before previewing the certificate.");
+            return;
+        }
+
+        certificatePreviewing = true;
+        certificatePreviewHtml = "";
+        try
+        {
+            var requestBody = new MedicalCertificateModel.PreviewCertificateRequest
+            {
+                template_id = certificateTemplate.template_id,
+                custid = selectedCertificatePatient.custid,
+                patcode = GetPatientCode(selectedCertificatePatient),
+                op_id = selectedCertificatePatient.lastopvisitid is Guid opId && opId != Guid.Empty ? opId : null,
+                dcode = selectedDoctorDcode,
+                certificate_date = AsUtc(patientCertificateDate),
+                from_date = AsUtc(patientFromDate),
+                to_date = AsUtc(patientToDate),
+                diagnosis = patientDiagnosis,
+                remarks = patientRemarks
+            };
+            using var response = await SendApiRequestAsync(
+                HttpMethod.Post,
+                "api/MedicalCertificate/preview",
+                requestBody);
+            var result = await ReadApiPreviewAsync(response);
+            certificatePreviewHtml = result.preview_html ?? "";
+            if (string.IsNullOrWhiteSpace(certificatePreviewHtml))
+            {
+                throw new InvalidOperationException("The preview response did not contain rendered HTML.");
+            }
+        }
+        catch (Exception ex)
+        {
+            ToastService.ShowError($"Failed to preview patient certificate: {ex.Message}");
+        }
+        finally
+        {
+            certificatePreviewing = false;
+        }
+    }
+
+    private async Task DownloadPatientCertificateAsync()
+    {
+        if (string.IsNullOrWhiteSpace(certificatePreviewHtml) || selectedCertificatePatient is null)
+        {
+            ToastService.ShowWarning("Preview the patient certificate before downloading it.");
+            return;
+        }
+
+        try
+        {
+            var fileName = $"Medical_Certificate_{GetPatientCode(selectedCertificatePatient)}";
+            var opened = await JS.InvokeAsync<bool>("openReportModal", certificatePreviewHtml, fileName);
+            if (!opened)
+            {
+                throw new InvalidOperationException("The certificate preview window could not be opened.");
+            }
+        }
+        catch (Exception ex)
+        {
+            ToastService.ShowError($"Unable to open the certificate download preview: {ex.Message}");
+        }
+    }
+
+    private void ClosePatientCertificate()
+    {
+        if (!certificatePreviewing)
+        {
+            showPatientCertificate = false;
+            showPatientSearchResults = false;
+        }
+    }
+
+    private async Task PreviewTemplateAsync()
+    {
+        if (string.IsNullOrWhiteSpace(templateContent))
+        {
+            ToastService.ShowWarning("Enter template content before previewing.");
+            return;
+        }
+
+        previewing = true;
+        previewHtml = "";
+        try
+        {
+            var requestBody = new MedicalCertificateModel.PreviewCertificateRequest
+            {
+                custid = 0,
+                template_content = templateContent,
+                patcode = previewPatientCode,
+                patient_name = previewPatientName,
+                age = previewAge,
+                gender = previewGender,
+                doctor_name = previewDoctorName,
+                doctor_reg_no = previewDoctorRegNo,
+                certificate_date = AsUtc(certificateDate),
+                from_date = AsUtc(fromDate),
+                to_date = AsUtc(toDate),
+                diagnosis = previewDiagnosis,
+                remarks = previewRemarks
+            };
+            using var response = await SendApiRequestAsync(
+                HttpMethod.Post,
+                "api/MedicalCertificate/preview",
+                requestBody);
+            var result = await ReadApiPreviewAsync(response);
+            previewHtml = result.preview_html ?? "";
+            if (string.IsNullOrWhiteSpace(previewHtml))
+            {
+                throw new InvalidOperationException("The preview response did not contain rendered HTML.");
+            }
+        }
+        catch (Exception ex)
+        {
+            ToastService.ShowError($"Failed to preview template: {ex.Message}");
+        }
+        finally
+        {
+            previewing = false;
+        }
+    }
+
+    private async Task<HttpResponseMessage> SendApiRequestAsync(HttpMethod method, string path, object? body = null)
+    {
+        using var request = new HttpRequestMessage(method, path);
+        request.Headers.TryAddWithoutValidation("tenant_code", tenantCode);
+        request.Headers.Authorization =
+            new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", authToken);
+        if (body != null)
+        {
+            request.Content = new StringContent(
+                JsonSerializer.Serialize(body, JsonOptions),
+                Encoding.UTF8,
+                "application/json");
+        }
+
+        var client = HttpClientFactory.CreateClient("Medico");
+        return await client.SendAsync(request);
+    }
+
+    private static string NormalizeAuthToken(string? token)
+    {
+        var normalized = token?.Trim() ?? "";
+        return normalized.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)
+            ? normalized["Bearer ".Length..].Trim()
+            : normalized;
+    }
+
+    private static async Task<T> ReadApiDataAsync<T>(HttpResponseMessage response)
+    {
+        var envelope = await DeserializeResponseAsync<ApiEnvelope<T>>(response);
+        if (!response.IsSuccessStatusCode || envelope.success != true)
+        {
+            throw new InvalidOperationException(envelope.message ?? $"Request failed with HTTP {(int)response.StatusCode}.");
+        }
+        return envelope.data ?? throw new InvalidOperationException("The API response did not contain data.");
+    }
+
+    private async Task<List<T>> GetApiListAsync<T>(string path)
+    {
+        using var response = await SendApiRequestAsync(HttpMethod.Get, path);
+        var content = await response.Content.ReadAsStringAsync();
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new InvalidOperationException($"Request failed with HTTP {(int)response.StatusCode}.");
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<List<T>>(content, JsonOptions)
+                ?? throw new InvalidOperationException("The API response did not contain a list.");
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidOperationException($"The API returned an invalid list response (HTTP {(int)response.StatusCode}).", ex);
+        }
+    }
+
+    private async Task<List<T>> GetLabCareApiListAsync<T>(string path)
+    {
+        using var client = HttpClientFactory.CreateClient("LabCareUrl");
+        client.DefaultRequestHeaders.Remove("tenant_code");
+        client.DefaultRequestHeaders.TryAddWithoutValidation("tenant_code", tenantCode);
+        client.DefaultRequestHeaders.Authorization =
+            new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", authToken);
+
+        using var response = await client.GetAsync(path);
+        var content = await response.Content.ReadAsStringAsync();
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new InvalidOperationException($"Request failed with HTTP {(int)response.StatusCode}.");
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<List<T>>(content, JsonOptions)
+                ?? throw new InvalidOperationException("The API response did not contain a list.");
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidOperationException($"The API returned an invalid list response (HTTP {(int)response.StatusCode}).", ex);
+        }
+    }
+
+    private static async Task<ApiActionResponse> ReadApiActionAsync(HttpResponseMessage response)
+    {
+        var result = await DeserializeResponseAsync<ApiActionResponse>(response);
+        if (!response.IsSuccessStatusCode || result.success != true)
+        {
+            throw new InvalidOperationException(result.message ?? $"Request failed with HTTP {(int)response.StatusCode}.");
+        }
+        return result;
+    }
+
+    private static async Task<ApiPreviewResponse> ReadApiPreviewAsync(HttpResponseMessage response)
+    {
+        var result = await DeserializeResponseAsync<ApiPreviewResponse>(response);
+        if (!response.IsSuccessStatusCode || result.success != true)
+        {
+            throw new InvalidOperationException(result.message ?? $"Request failed with HTTP {(int)response.StatusCode}.");
+        }
+        return result;
+    }
+
+    private static async Task<T> DeserializeResponseAsync<T>(HttpResponseMessage response)
+    {
+        var content = await response.Content.ReadAsStringAsync();
+        try
+        {
+            return JsonSerializer.Deserialize<T>(content, JsonOptions)
+                ?? throw new InvalidOperationException($"The API returned an empty response (HTTP {(int)response.StatusCode}).");
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidOperationException($"The API returned an invalid response (HTTP {(int)response.StatusCode}).", ex);
+        }
+    }
+
+    private void InsertPlaceholder(string placeholder)
+    {
+        templateContent += $"<p>{System.Net.WebUtility.HtmlEncode(placeholder)}</p>";
+    }
+
+    private void CloseEditor()
+    {
+        if (!saving && !previewing)
+        {
+            showEditor = false;
+        }
+    }
+
+    private static DateTime AsUtc(DateTime date) =>
+        DateTime.SpecifyKind(date.Date, DateTimeKind.Utc);
+
+    private static string GetTypeLabel(string? type) => type switch
+    {
+        "SICKNESS" => "Sickness",
+        "FITNESS" => "Fitness",
+        "MEDICAL_LEAVE" => "Medical Leave",
+        "ATTENDANCE" => "Attendance",
+        "GENERAL" => "General",
+        _ => string.IsNullOrWhiteSpace(type) ? "General" : type
+    };
+
+    private static string GetPatientName(SharedComponents.Rcl.Models.CustomerModel patient) =>
+        !string.IsNullOrWhiteSpace(patient.namewithinitials) ? patient.namewithinitials :
+        !string.IsNullOrWhiteSpace(patient.name) ? patient.name :
+        "Unnamed patient";
+
+    private static string GetPatientCode(SharedComponents.Rcl.Models.CustomerModel patient) =>
+        !string.IsNullOrWhiteSpace(patient.custcode) ? patient.custcode :
+        patient.tenantcustcode ?? "";
+
+    private static string GetPatientAge(SharedComponents.Rcl.Models.CustomerModel patient)
+    {
+        var ageParts = new List<string>();
+        if (patient.ageyears > 0) ageParts.Add($"{patient.ageyears} Y");
+        if (patient.agemonths > 0) ageParts.Add($"{patient.agemonths} M");
+        if (patient.agedays > 0) ageParts.Add($"{patient.agedays} D");
+        return ageParts.Count == 0 ? "Age unavailable" : string.Join(" / ", ageParts);
+    }
+
+    private static string GetDoctorName(DoctorMasterModel doctor)
+    {
+        var nameParts = new[] { doctor.nametitle, doctor.name, doctor.initial }
+            .Where(part => !string.IsNullOrWhiteSpace(part));
+        return string.Join(" ", nameParts);
+    }
+
+    private static string FormatDate(DateTime date) =>
+        date == default ? "-" : date.ToLocalTime().ToString("dd MMM yyyy", CultureInfo.InvariantCulture);
+
+    private sealed class ApiEnvelope<T>
+    {
+        public bool success { get; set; }
+        public T? data { get; set; }
+        public string? message { get; set; }
+    }
+
+    private sealed class ApiActionResponse
+    {
+        public bool success { get; set; }
+        public long? template_id { get; set; }
+        public string? message { get; set; }
+    }
+
+    private sealed class ApiPreviewResponse
+    {
+        public bool success { get; set; }
+        public string? preview_html { get; set; }
+        public string? message { get; set; }
+    }
+}

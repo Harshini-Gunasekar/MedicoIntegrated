@@ -252,6 +252,50 @@
                 </article>
             </section>
 
+            <section class="account-summary-cash-advice" aria-label="Cash advice details">
+                <header class="account-summary-cash-advice-header">
+                    <div class="account-summary-cash-advice-title">
+                        <span class="account-summary-cash-advice-icon"><i class="bi bi-cash-stack"></i></span>
+                        <div>
+                            <h2>Cash Advice</h2>
+                            <p>Payment details for the selected date range.</p>
+                        </div>
+                    </div>
+                    <div class="account-summary-cash-advice-total">
+                        <span>Total Cash Advice</span>
+                        <strong>@Money(CashAdviceTotal)</strong>
+                    </div>
+                </header>
+                <div class="account-summary-billing-metrics account-summary-cash-advice-metrics">
+                    <div><span>Cash Amount</span><strong>@Money(doctorCashAdvice?.cash_amount ?? 0)</strong></div>
+                    <div><span>Card Amount</span><strong>@Money(doctorCashAdvice?.card_amount ?? 0)</strong></div>
+                    <div><span>UPI Amount</span><strong>@Money(doctorCashAdvice?.upi_amount ?? 0)</strong></div>
+                    <div><span>Advice Count</span><strong>@(doctorCashAdvice?.count ?? 0)</strong></div>
+                </div>
+                <div class="account-summary-cash-advice-table-wrap">
+                    <table class="account-summary-paymode-table">
+                        <thead><tr><th>Department / Doctor</th><th>Pay Mode</th><th>Amount</th></tr></thead>
+                        <tbody>
+                            @if (cashAdviceDetails.Count == 0)
+                            {
+                                <tr><td colspan="3" class="paymode-empty">No cash advice details returned for this date range.</td></tr>
+                            }
+                            else
+                            {
+                                @foreach (var detail in cashAdviceDetails)
+                                {
+                                    <tr>
+                                        <td>@(string.IsNullOrWhiteSpace(detail.dept) ? "Cash Advice" : detail.dept)</td>
+                                        <td>@(string.IsNullOrWhiteSpace(detail.paymode) ? "-" : detail.paymode)</td>
+                                        <td>@Money(detail.amount)</td>
+                                    </tr>
+                                }
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+
             <div class="account-summary-common-cancelled-total">
                 <span>Cancelled Bill Count</span>
                 <strong>@TotalCancelledBillCount</strong>
@@ -265,6 +309,9 @@
 
 @code {
     private HmsOpCategoryCollectionResponse? reportData;
+    private List<HmsFastCollectionPaymode> cashAdviceDetails = new();
+    private HmsFastCollectionDoctorCashAdvice? doctorCashAdvice;
+    private double? doctorCashAdviceAmount;
     private List<sales_return_master> pharmacySalesReturns = new();
     private List<Booking.Models.BranchModel> branches = new();
     private List<Medico_Backend.Model.CounterMasterModel> counters = new();
@@ -537,6 +584,10 @@
         SumPaymodeAmount(HospitalPaymodes, HmsOpCategoryAmountRow.IsUpi) +
         SumPaymodeAmount(HospitalIpCashUpiPaymodes, HmsOpCategoryAmountRow.IsUpi) +
         SumPaymodeAmount(PharmacyPaymodes, HmsOpCategoryAmountRow.IsUpi);
+    private double CashAdviceTotal =>
+        doctorCashAdvice?.total_amount ??
+        doctorCashAdviceAmount ??
+        cashAdviceDetails.Sum(detail => detail.amount);
 
     private static double SumPaymodeAmount(
         IEnumerable<HmsOpPaymodeAmount> paymodes,
@@ -546,6 +597,10 @@
     private static bool IsPharmacyCategory(string? category) =>
         !string.IsNullOrWhiteSpace(category) &&
         category.Contains("PHARMACY", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsCashAdviceDetail(string? value) =>
+        !string.IsNullOrWhiteSpace(value) &&
+        value.Contains("ADVICE", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsIpCategory(string? category) =>
         !string.IsNullOrWhiteSpace(category) &&
@@ -745,6 +800,9 @@
     {
         isLoading = true;
         errorMessage = "";
+        cashAdviceDetails.Clear();
+        doctorCashAdvice = null;
+        doctorCashAdviceAmount = null;
         StateHasChanged();
 
         try
@@ -781,7 +839,14 @@
             response.EnsureSuccessStatusCode();
 
             var json = await response.Content.ReadAsStringAsync();
-            reportData = DeserializeFastCollectionSummary(json);
+            reportData = DeserializeFastCollectionSummary(
+                json,
+                out var loadedCashAdviceDetails,
+                out var loadedDoctorCashAdvice,
+                out var loadedDoctorCashAdviceAmount);
+            cashAdviceDetails = loadedCashAdviceDetails;
+            doctorCashAdvice = loadedDoctorCashAdvice;
+            doctorCashAdviceAmount = loadedDoctorCashAdviceAmount;
 
             pharmacySalesReturnError = "";
             if (reportData?.categories?.Any(row => IsPharmacyCategory(row.category) && row.sales_return.HasValue) != true)
@@ -811,8 +876,15 @@
         }
     }
 
-    private static HmsOpCategoryCollectionResponse? DeserializeFastCollectionSummary(string json)
+    private static HmsOpCategoryCollectionResponse? DeserializeFastCollectionSummary(
+        string json,
+        out List<HmsFastCollectionPaymode> cashAdviceDetails,
+        out HmsFastCollectionDoctorCashAdvice? doctorCashAdvice,
+        out double? doctorCashAdviceAmount)
     {
+        cashAdviceDetails = new();
+        doctorCashAdvice = null;
+        doctorCashAdviceAmount = null;
         using var document = JsonDocument.Parse(json);
         var root = document.RootElement;
 
@@ -862,6 +934,12 @@
         {
             throw new JsonException("Fast collection summary is missing required report data.");
         }
+
+        cashAdviceDetails = fastSummary.paymode_wise
+            .Where(mode => IsCashAdviceDetail(mode.source) || IsCashAdviceDetail(mode.dept))
+            .ToList();
+        doctorCashAdvice = fastSummary.doctor_cash_advice;
+        doctorCashAdviceAmount = fastSummary.doctor_cash_advice_amount;
 
         var categories = fastSummary.department_summary
             .Select(department =>

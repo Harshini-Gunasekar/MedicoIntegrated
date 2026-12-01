@@ -312,7 +312,7 @@
                 }
                 else if (!FilteredReturnLogs.Any())
                 {
-                    <div class="text-center py-5 text-muted">
+                    <div class="sales-return-empty-state text-muted">
                         <i class="bi bi-receipt fs-1 d-block mb-3"></i>
                         No sales returns found.
                     </div>
@@ -330,7 +330,7 @@
                                     <th style="width: 100px; text-align: center;">SALES TYPE</th>
                                     <th style="width: 170px; text-align: center;">UHID</th>
                                     <th style="width: 120px; text-align: center;">RETURN QTY</th>
-                                    <th style="width: 150px; text-align: center;">AMOUNT</th>
+                                    <th style="width: 200px; text-align: center;">REFUND AMOUNT<br />WITH DISCOUNT</th>
                                     <th style="width: 110px; text-align: center;">STATUS</th>
                                     <th style="width: 110px; text-align: center;">VIEW DETAILS</th>
                                 </tr>
@@ -359,7 +359,7 @@
                                             @FormatReturnQty(row.value.ReturnQty)
                                         </td>
                                         <td style="text-align: center;">
-                                            <span style="font-weight: 700; color: #1e293b;">₹@row.value.Amount.ToString("N2")</span>
+                                            <span style="font-weight: 700; color: #1e293b;">₹@row.value.AmountWithDiscount.ToString("N2")</span>
                                         </td>
                                         <td style="text-align: center;">
                                             <span class="sales-return-status @GetReturnStatusCss(row.value)">
@@ -399,7 +399,7 @@
                                     <div class="detail-row"><span>Sales Type</span><strong>@GetSalesType(r.Representative)</strong></div>
                                     <div class="detail-row"><span>UHID</span><strong>@GetUhid(r.Representative)</strong></div>
                                     <div class="detail-row"><span>Return Qty</span><strong>@FormatReturnQty(r.ReturnQty)</strong></div>
-                                    <div class="detail-row"><span>Amount</span><strong style="color: #dc2626;">₹@r.Amount.ToString("N2")</strong></div>
+                                    <div class="detail-row"><span>Refund Amount with Discount</span><strong style="color: #dc2626;">₹@r.AmountWithDiscount.ToString("N2")</strong></div>
                                     <div class="detail-row">
                                         <span>Status</span>
                                         <strong class="sales-return-status @GetReturnStatusCss(r)">
@@ -532,8 +532,8 @@
                                 <th>BATCH NO</th>
                                 <th>RETURN QTY</th>
                                 <th>RATE</th>
-                                <th>AMOUNT</th>
-                                <th>REFUND AMOUNT</th>
+                                <th>REFUND AMOUNT<br />WITHOUT DISCOUNT</th>
+                                <th>REFUND AMOUNT<br />WITH DISCOUNT</th>
                                 <th>STATUS</th>
                             </tr>
                         </thead>
@@ -1859,7 +1859,7 @@
                             batchno = d.batchno ?? "",
                             soldqty = soldQty,
                             returnedqty = alreadyReturned,
-                            rate = d.rate > 0 ? d.rate : (soldQty > 0 && d.amount > 0 ? d.amount / soldQty : 0),
+                            rate = CalculateDiscountedReturnRate(sale, d, details, soldQty),
                             packsize = d.packsize > 0 ? d.packsize : 1,
                             warehousecode = d.warehousecode > 0 ? d.warehousecode : (sale.warehousefield != null ? WarehouseList.FirstOrDefault(w => string.Equals(w.warehousename, sale.warehousefield, StringComparison.OrdinalIgnoreCase))?.warehousecode : null),
                             warehousename = GetWarehouseName(d.warehousecode > 0 ? d.warehousecode : (sale.warehousefield != null ? WarehouseList.FirstOrDefault(w => string.Equals(w.warehousename, sale.warehousefield, StringComparison.OrdinalIgnoreCase))?.warehousecode : null))
@@ -1879,6 +1879,78 @@
             IsLoadingPatientItems = false;
             StateHasChanged();
         }
+    }
+
+    private static decimal CalculateDiscountedReturnRate(
+        sales_master sale,
+        sales_detail detail,
+        IReadOnlyCollection<sales_detail> saleDetails,
+        decimal soldQty)
+    {
+        if (soldQty <= 0)
+        {
+            return 0;
+        }
+
+        var grossLineAmount = detail.rate > 0
+            ? detail.rate * soldQty
+            : detail.amount > 0 ? detail.amount : 0;
+        if (grossLineAmount <= 0)
+        {
+            return 0;
+        }
+
+        var lineDiscount = detail.discountamount > 0
+            ? detail.discountamount
+            : grossLineAmount * Math.Clamp(detail.discountpercentage, 0, 100) / 100;
+        var lineNetAmount = Math.Max(0, grossLineAmount - lineDiscount);
+        var saleDiscountBasis = saleDetails.Sum(GetLineAmountAfterItemDiscount);
+        var saleDiscountAmount = sale.discountamount;
+
+        if (saleDiscountAmount <= 0 && sale.discountpercentage > 0)
+        {
+            var saleGrossAmount = sale.grossamount > 0
+                ? sale.grossamount
+                : saleDetails.Sum(GetLineGrossAmount);
+            saleDiscountAmount = Math.Round(
+                saleGrossAmount * Math.Clamp(sale.discountpercentage, 0, 100) / 100,
+                2);
+        }
+
+        if (saleDiscountAmount <= 0 && saleDiscountBasis > 0 && sale.netamount > 0)
+        {
+            saleDiscountAmount = Math.Max(
+                0,
+                saleDiscountBasis + sale.taxamount + sale.roundoff - sale.netamount);
+        }
+
+        if (saleDiscountAmount > 0 && saleDiscountBasis > 0)
+        {
+            var discountRatio = Math.Clamp(saleDiscountAmount / saleDiscountBasis, 0, 1);
+            lineNetAmount *= 1 - discountRatio;
+        }
+
+        return Math.Round(lineNetAmount / soldQty, 2, MidpointRounding.AwayFromZero);
+    }
+
+    private static decimal GetLineGrossAmount(sales_detail detail)
+    {
+        var quantity = detail.soldqty > 0 ? detail.soldqty : detail.quantity;
+        if (detail.rate > 0 && quantity > 0)
+        {
+            return detail.rate * quantity;
+        }
+
+        return detail.amount > 0 ? detail.amount : 0;
+    }
+
+    private static decimal GetLineAmountAfterItemDiscount(sales_detail detail)
+    {
+        var grossAmount = GetLineGrossAmount(detail);
+        var discountAmount = detail.discountamount > 0
+            ? detail.discountamount
+            : grossAmount * Math.Clamp(detail.discountpercentage, 0, 100) / 100;
+        return Math.Max(0, grossAmount - discountAmount);
     }
 
     private List<sales_master> FindMatchingSalesForPatient(PatientSelectItem patient)
@@ -2653,6 +2725,7 @@
         public decimal ReturnQty { get; set; }
         public decimal Amount { get; set; }
         public decimal RefundAmount { get; set; }
+        public decimal AmountWithDiscount => Items.Sum(item => item.refundamount ?? item.amount);
         public List<sales_return_master> Items { get; set; } = new();
         public decimal RefundedAmount => Items
             .Where(IsSalesReturnRefunded)
@@ -3484,6 +3557,29 @@
         return p.GetRawText();
     }
 
+    private static decimal ReadJsonDecimal(JsonElement element, params string[] names)
+    {
+        foreach (var name in names)
+        {
+            if (!TryGetPropertyIgnoreCase(element, name, out var property))
+            {
+                continue;
+            }
+
+            if (property.ValueKind == JsonValueKind.Number && property.TryGetDecimal(out var number))
+            {
+                return number;
+            }
+
+            if (property.ValueKind == JsonValueKind.String && decimal.TryParse(property.GetString(), out var value))
+            {
+                return value;
+            }
+        }
+
+        return 0;
+    }
+
     private sales_master? ParseMaster(JsonElement el, JsonSerializerOptions options)
     {
         var target = el;
@@ -3495,6 +3591,22 @@
         } catch { }
 
         m ??= new sales_master();
+
+        if (m.grossamount == 0)
+        {
+            m.grossamount = ReadJsonDecimal(target, "grossamount", "gross_amount", "grossamt", "gross_amt", "subtotal", "sub_total");
+            if (m.grossamount == 0) m.grossamount = ReadJsonDecimal(el, "grossamount", "gross_amount", "grossamt", "gross_amt", "subtotal", "sub_total");
+        }
+        if (m.discountpercentage == 0)
+        {
+            m.discountpercentage = ReadJsonDecimal(target, "discountpercentage", "discount_percentage", "discountpercent", "discount_percent", "discpct", "disc_pct");
+            if (m.discountpercentage == 0) m.discountpercentage = ReadJsonDecimal(el, "discountpercentage", "discount_percentage", "discountpercent", "discount_percent", "discpct", "disc_pct");
+        }
+        if (m.discountamount == 0)
+        {
+            m.discountamount = ReadJsonDecimal(target, "discountamount", "discount_amount", "discountamt", "discount_amt", "billdiscountamount", "bill_discount_amount", "discamt", "disc_amt");
+            if (m.discountamount == 0) m.discountamount = ReadJsonDecimal(el, "discountamount", "discount_amount", "discountamt", "discount_amt", "billdiscountamount", "bill_discount_amount", "discamt", "disc_amt");
+        }
 
         if (m.salescode == 0) {
             foreach(var key in new[] { "salescode", "sales_code", "code", "id" }) {
@@ -3826,6 +3938,15 @@
         try {
             d = JsonSerializer.Deserialize<sales_detail>(el.GetRawText(), options) ?? new sales_detail();
         } catch { }
+
+        if (d.discountpercentage == 0)
+        {
+            d.discountpercentage = ReadJsonDecimal(el, "discountpercentage", "discount_percentage", "discountpercent", "discount_percent", "discpct", "disc_pct");
+        }
+        if (d.discountamount == 0)
+        {
+            d.discountamount = ReadJsonDecimal(el, "discountamount", "discount_amount", "discountamt", "discount_amt", "discamt", "disc_amt");
+        }
 
         if (string.IsNullOrEmpty(d.itemname)) {
             foreach (var key in new[] { "itemname", "item_name", "productname", "product_name", "item", "name", "medicine_name", "item_title", "description" }) {

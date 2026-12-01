@@ -550,6 +550,17 @@ namespace Booking.Models
         public List<HmsFastCollectionDepartmentSummary> department_summary { get; set; } = new();
         public List<HmsFastCollectionPaymode> paymode_wise { get; set; } = new();
         public List<HmsOpPaymodeAmount> advance_deposited_paymodes { get; set; } = new();
+        public double? doctor_cash_advice_amount { get; set; }
+        public HmsFastCollectionDoctorCashAdvice? doctor_cash_advice { get; set; }
+    }
+
+    public class HmsFastCollectionDoctorCashAdvice
+    {
+        public double? total_amount { get; set; }
+        public double? cash_amount { get; set; }
+        public double? card_amount { get; set; }
+        public double? upi_amount { get; set; }
+        public int? count { get; set; }
     }
 
     public class HmsFastCollectionTotals

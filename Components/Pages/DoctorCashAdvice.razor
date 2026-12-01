@@ -1,0 +1,728 @@
+@page "/doctor-cash-advice"
+@rendermode InteractiveServer
+
+@using System.Globalization
+@using System.Text
+@using System.Text.Json
+@using System.Text.Json.Serialization
+@using Booking.Models
+@inject IHttpClientFactory HttpClientFactory
+@inject SharedComponents.Rcl.Services.TenantSessionState TenantState
+@inject ToastService ToastService
+@inject Microsoft.JSInterop.IJSRuntime JS
+
+<main class="doctor-cash-advice">
+    <header class="advice-header">
+        <div>
+            <span class="advice-eyebrow"><i class="bi bi-credit-card-2-front"></i> Billing Portal</span>
+            <h1>Doctor Cash Advice</h1>
+            <p>Record and manage cash advice by doctor and payment mode.</p>
+        </div>
+        @if (CanCreate)
+        {
+            <button type="button" class="advice-primary-button" @onclick="OpenNewAdvice" disabled="@isLoading">
+                <i class="bi bi-plus-lg"></i>
+                New Cash Advice
+            </button>
+        }
+    </header>
+
+    @if (!string.IsNullOrWhiteSpace(pageError))
+    {
+        <div class="advice-alert" role="alert">
+            <i class="bi bi-exclamation-circle"></i>
+            <span>@pageError</span>
+            <button type="button" aria-label="Dismiss error" @onclick="() => pageError = string.Empty">×</button>
+        </div>
+    }
+
+    <section class="advice-summary">
+        <article class="advice-summary-card">
+            <span class="advice-summary-icon"><i class="bi bi-journal-check"></i></span>
+            <div><span>Active records</span><strong>@activeRecords.Count</strong></div>
+        </article>
+        <article class="advice-summary-card">
+            <span class="advice-summary-icon amount-icon"><i class="bi bi-cash-stack"></i></span>
+            <div><span>Total advised</span><strong>@FormatAmount(activeRecords.Sum(record => record.amount))</strong></div>
+        </article>
+    </section>
+
+    <section class="advice-list-card">
+        <div class="advice-list-toolbar">
+            <div>
+                <h2>Cash advice records</h2>
+                <p>Search and manage doctor payment allocations.</p>
+            </div>
+            <label class="advice-search">
+                <i class="bi bi-search"></i>
+                <input @bind="searchText" @bind:event="oninput" placeholder="Search doctor or payment mode" aria-label="Search cash advice" />
+                @if (!string.IsNullOrWhiteSpace(searchText))
+                {
+                    <button type="button" aria-label="Clear search" @onclick="() => searchText = string.Empty"><i class="bi bi-x-lg"></i></button>
+                }
+            </label>
+            <button type="button" class="advice-refresh-button" title="Refresh records" aria-label="Refresh records" @onclick="LoadDataAsync" disabled="@isLoading">
+                <i class="bi bi-arrow-clockwise"></i>
+            </button>
+        </div>
+
+        @if (isLoading)
+        {
+            <div class="advice-empty-state"><span class="advice-spinner"></span> Loading cash advice...</div>
+        }
+        else if (!FilteredRecords.Any())
+        {
+            <div class="advice-empty-state">
+                <i class="bi bi-wallet2"></i>
+                <strong>@(string.IsNullOrWhiteSpace(searchText) ? "No cash advice records yet" : "No matching records")</strong>
+                <span>@(string.IsNullOrWhiteSpace(searchText) ? "Create a cash advice record to get started." : "Try another doctor or payment mode.")</span>
+            </div>
+        }
+        else
+        {
+            <div class="advice-table-wrap">
+                <table class="advice-table">
+                    <thead>
+                        <tr>
+                            <th>Doctor</th>
+                            <th class="amount-column">Total amount</th>
+                            <th>Payment modes and amounts</th>
+                            <th class="actions-column">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var record in FilteredRecords)
+                        {
+                            <tr>
+                                <td>
+                                    <div class="advice-doctor-cell">
+                                        <span class="advice-doctor-avatar"><i class="bi bi-person"></i></span>
+                                        <div><strong>@GetDoctorName(record.dcode)</strong><small>Doctor code @record.dcode</small></div>
+                                    </div>
+                                </td>
+                                <td class="amount-column"><strong class="advice-total-amount">@FormatAmount(record.amount)</strong></td>
+                                <td>
+                                    <div class="advice-payment-list">
+                                        @foreach (var payment in GetPayments(record))
+                                        {
+                                            <span class="advice-payment-chip">
+                                                <span>@payment.Name</span>
+                                                <strong>@FormatAmount(payment.Amount)</strong>
+                                            </span>
+                                        }
+                                        @if (!GetPayments(record).Any())
+                                        {
+                                            <span class="advice-muted">No payment modes assigned</span>
+                                        }
+                                    </div>
+                                </td>
+                                <td class="actions-column">
+                                    <div class="advice-row-actions">
+                                        @if (CanEdit)
+                                        {
+                                            <button type="button" class="advice-edit-button" title="Edit cash advice" aria-label="Edit cash advice" @onclick="() => OpenEditAdvice(record)">
+                                                <i class="bi bi-pencil"></i>
+                                            </button>
+                                        }
+                                        @if (CanDelete)
+                                        {
+                                            <button type="button" class="advice-delete-button" title="Delete cash advice" aria-label="Delete cash advice" @onclick="() => DeleteAdviceAsync(record)" disabled="@(deletingAdviceId == record.advise_id)">
+                                                <i class="bi bi-trash"></i>
+                                            </button>
+                                        }
+                                    </div>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+        <footer class="advice-list-footer">
+            <span>Showing <strong>@FilteredRecords.Count()</strong> of <strong>@activeRecords.Count</strong> records</span>
+        </footer>
+    </section>
+</main>
+
+@if (showEditor)
+{
+    <div class="advice-modal-backdrop" @onclick="CloseEditor">
+        <section class="advice-modal" role="dialog" aria-modal="true" aria-labelledby="advice-modal-title" @onclick:stopPropagation="true">
+            <header class="advice-modal-header">
+                <div>
+                    <span>@(editingRecord.advise_id > 0 ? "Update existing record" : "Create a new record")</span>
+                    <h2 id="advice-modal-title">@(editingRecord.advise_id > 0 ? "Edit Cash Advice" : "New Cash Advice")</h2>
+                </div>
+                <button type="button" class="advice-modal-close" aria-label="Close" @onclick="CloseEditor">×</button>
+            </header>
+
+            <form class="advice-form" @onsubmit="SaveAdviceAsync" @onsubmit:preventDefault="true">
+                <div class="advice-form-grid">
+                    <label class="advice-field advice-doctor-field">
+                        <span>Doctor <em>*</em></span>
+                        <select @bind="editingRecord.dcode" required>
+                            <option value="0">Select a doctor</option>
+                            @foreach (var doctor in doctors)
+                            {
+                                <option value="@doctor.dcode">@GetDoctorName(doctor)</option>
+                            }
+                        </select>
+                    </label>
+                    <label class="advice-field">
+                        <span>Total amount <em>*</em></span>
+                        <div class="advice-amount-input">
+                            <span>₹</span>
+                            <input type="number" min="0" step="0.01" @bind="editingRecord.amount" required />
+                        </div>
+                    </label>
+                </div>
+
+                <div class="advice-section-heading">
+                    <div><h3>Payment allocation</h3><p>Add up to three payment modes and their amounts.</p></div>
+                </div>
+
+                <div class="advice-payment-fields">
+                    @for (var index = 0; index < 3; index++)
+                    {
+                        var slot = index;
+                        <fieldset class="advice-payment-fieldset">
+                            <legend>Payment @((slot + 1).ToString(CultureInfo.InvariantCulture))</legend>
+                            <label class="advice-field">
+                                <span>Pay mode</span>
+                                <select value="@GetSelectedPaymode(slot)" @onchange="args => SetPaymode(slot, args.Value?.ToString())">
+                                    <option value="">Select pay mode</option>
+                                    @foreach (var paymode in paymodes)
+                                    {
+                                        <option value="@GetPaymodeCode(paymode)">@GetPaymodeName(paymode)</option>
+                                    }
+                                </select>
+                            </label>
+                            <label class="advice-field">
+                                <span>Amount</span>
+                                <div class="advice-amount-input">
+                                    <span>₹</span>
+                                    <input type="number" min="0" step="0.01" value="@GetPaymentAmount(slot).ToString(CultureInfo.InvariantCulture)" @onchange="args => SetPaymentAmount(slot, args.Value?.ToString())" />
+                                </div>
+                            </label>
+                        </fieldset>
+                    }
+                </div>
+
+                @if (formError.Length > 0)
+                {
+                    <div class="advice-form-error" role="alert">@formError</div>
+                }
+
+                <footer class="advice-form-footer">
+                    <button type="button" class="advice-cancel-button" @onclick="CloseEditor" disabled="@isSaving">Cancel</button>
+                    <button type="submit" class="advice-primary-button" disabled="@isSaving">
+                        @if (isSaving)
+                        {
+                            <span class="advice-button-spinner"></span>
+                            <span>Saving...</span>
+                        }
+                        else
+                        {
+                            <i class="bi bi-check2"></i>
+                            <span>@(editingRecord.advise_id > 0 ? "Save changes" : "Create advice")</span>
+                        }
+                    </button>
+                </footer>
+            </form>
+        </section>
+    </div>
+}
+
+@code {
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        PropertyNameCaseInsensitive = true,
+        NumberHandling = JsonNumberHandling.AllowReadingFromString
+    };
+    private readonly List<DoctorCashAdviceModel> adviceRecords = new();
+    private List<DoctorMasterModel> doctors = new();
+    private List<PaymodeMasterModel> paymodes = new();
+    private DoctorCashAdviceModel editingRecord = new();
+    private string searchText = "";
+    private string pageError = "";
+    private string formError = "";
+    private bool isLoading = true;
+    private bool showEditor;
+    private bool isSaving;
+    private long? deletingAdviceId;
+
+    private bool CanCreate => TenantState.HasActionRight("Billing Portal", "Doctor Cash Advice", "Create");
+    private bool CanEdit => TenantState.HasActionRight("Billing Portal", "Doctor Cash Advice", "Edit");
+    private bool CanDelete => TenantState.HasActionRight("Billing Portal", "Doctor Cash Advice", "Delete");
+
+    private List<DoctorCashAdviceModel> activeRecords =>
+        adviceRecords.Where(record => !record.deleted).ToList();
+
+    private IEnumerable<DoctorCashAdviceModel> FilteredRecords =>
+        activeRecords.Where(record =>
+            string.IsNullOrWhiteSpace(searchText) ||
+            GetDoctorName(record.dcode).Contains(searchText.Trim(), StringComparison.OrdinalIgnoreCase) ||
+            GetPayments(record).Any(payment => payment.Name.Contains(searchText.Trim(), StringComparison.OrdinalIgnoreCase)) ||
+            record.amount.ToString("0.00", CultureInfo.InvariantCulture).Contains(searchText.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadDataAsync();
+    }
+
+    private async Task LoadDataAsync()
+    {
+        isLoading = true;
+        pageError = "";
+        try
+        {
+            var client = HttpClientFactory.CreateClient("Medico");
+            var adviceTask = GetListAsync<DoctorCashAdviceModel>(client, "api/DoctorCashAdvice/get");
+            var doctorsTask = GetListAsync<DoctorMasterModel>(client, "api/DoctorMaster/get");
+            var paymodesTask = GetListAsync<PaymodeMasterModel>(client, "api/PaymodeMaster/get");
+            await Task.WhenAll(adviceTask, doctorsTask, paymodesTask);
+
+            adviceRecords.Clear();
+            adviceRecords.AddRange(await adviceTask);
+            doctors = (await doctorsTask)
+                .Where(doctor => !doctor.deleted && doctor.dcode > 0)
+                .OrderBy(doctor => doctor.GetFormattedName(), StringComparer.CurrentCultureIgnoreCase)
+                .ToList();
+            paymodes = (await paymodesTask)
+                .Where(paymode => !paymode.deleted &&
+                    decimal.Truncate(paymode.pmcode) == paymode.pmcode &&
+                    paymode.pmcode >= int.MinValue &&
+                    paymode.pmcode <= int.MaxValue)
+                .OrderBy(paymode => paymode.orderno)
+                .ThenBy(GetPaymodeName, StringComparer.CurrentCultureIgnoreCase)
+                .ToList();
+        }
+        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or OperationCanceledException)
+        {
+            pageError = $"Unable to load cash advice data: {ex.Message}";
+        }
+        finally
+        {
+            isLoading = false;
+        }
+    }
+
+    private async Task<List<T>> GetListAsync<T>(HttpClient client, string path)
+    {
+        using var request = CreateApiRequest(HttpMethod.Get, path);
+        using var response = await client.SendAsync(request);
+        var content = await response.Content.ReadAsStringAsync();
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new InvalidOperationException($"Request to {path} failed with HTTP {(int)response.StatusCode}: {content}");
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(content);
+            var array = FindResponseList(document.RootElement);
+            if (array.ValueKind != JsonValueKind.Array)
+            {
+                var message = GetResponseMessage(document.RootElement);
+                throw new InvalidOperationException(string.IsNullOrWhiteSpace(message)
+                    ? $"The response from {path} did not contain a list."
+                    : $"The request to {path} returned: {message}");
+            }
+
+            return JsonSerializer.Deserialize<List<T>>(array.GetRawText(), JsonOptions)
+                ?? throw new InvalidOperationException($"The response from {path} did not contain a list.");
+        }
+        catch (JsonException ex)
+        {
+            throw new InvalidOperationException($"The response from {path} was not a valid list.", ex);
+        }
+    }
+
+    private HttpRequestMessage CreateApiRequest(HttpMethod method, string path, object? body = null)
+    {
+        var tenantCode = TenantState.TenantCode?.Trim();
+        if (string.IsNullOrWhiteSpace(tenantCode))
+        {
+            throw new InvalidOperationException("The signed-in user's tenant code is unavailable.");
+        }
+
+        var request = new HttpRequestMessage(method, path);
+        request.Headers.TryAddWithoutValidation("tenant_code", tenantCode);
+        if (body is not null)
+        {
+            request.Content = new StringContent(
+                JsonSerializer.Serialize(body, JsonOptions),
+                Encoding.UTF8,
+                "application/json");
+        }
+
+        return request;
+    }
+
+    private static JsonElement FindResponseList(JsonElement element)
+    {
+        if (element.ValueKind == JsonValueKind.Array)
+        {
+            return element;
+        }
+        if (element.ValueKind != JsonValueKind.Object)
+        {
+            return default;
+        }
+
+        string[] listProperties =
+        {
+            "data", "result", "items", "records", "value", "master", "$values",
+            "advices", "cashAdvice", "cashAdvices", "cash_advices",
+            "doctorCashAdvice", "doctorCashAdvices", "doctor_cash_advice", "doctor_cash_advices"
+        };
+        foreach (var propertyName in listProperties)
+        {
+            if (TryGetPropertyIgnoreCase(element, propertyName, out var nested))
+            {
+                var array = FindResponseList(nested);
+                if (array.ValueKind == JsonValueKind.Array)
+                {
+                    return array;
+                }
+            }
+        }
+
+        foreach (var property in element.EnumerateObject())
+        {
+            if (property.Value.ValueKind == JsonValueKind.Array)
+            {
+                return property.Value;
+            }
+        }
+
+        return default;
+    }
+
+    private static string? GetResponseMessage(JsonElement element)
+    {
+        if (element.ValueKind != JsonValueKind.Object)
+        {
+            return null;
+        }
+        foreach (var propertyName in new[] { "message", "error", "title" })
+        {
+            if (TryGetPropertyIgnoreCase(element, propertyName, out var value) &&
+                value.ValueKind == JsonValueKind.String)
+            {
+                return value.GetString();
+            }
+        }
+        return null;
+    }
+
+    private static bool TryGetPropertyIgnoreCase(JsonElement element, string propertyName, out JsonElement value)
+    {
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var property in element.EnumerateObject())
+            {
+                if (string.Equals(property.Name, propertyName, StringComparison.OrdinalIgnoreCase))
+                {
+                    value = property.Value;
+                    return true;
+                }
+            }
+        }
+
+        value = default;
+        return false;
+    }
+
+    private void OpenNewAdvice()
+    {
+        if (!CanCreate)
+        {
+            ToastService.ShowError("You do not have permission to create cash advice.");
+            return;
+        }
+
+        editingRecord = new DoctorCashAdviceModel
+        {
+            usercode = TenantState.UserCode > 0 ? TenantState.UserCode : 1,
+            tenant_code = TenantState.TenantCode
+        };
+        formError = "";
+        showEditor = true;
+    }
+
+    private void OpenEditAdvice(DoctorCashAdviceModel record)
+    {
+        if (!CanEdit)
+        {
+            ToastService.ShowError("You do not have permission to edit cash advice.");
+            return;
+        }
+
+        editingRecord = new DoctorCashAdviceModel
+        {
+            advise_id = record.advise_id,
+            dcode = record.dcode,
+            amount = record.amount,
+            pmc1 = record.pmc1,
+            pmc2 = record.pmc2,
+            pmc3 = record.pmc3,
+            pmc1_amount = record.pmc1_amount,
+            pmc2_amount = record.pmc2_amount,
+            pmc3_amount = record.pmc3_amount,
+            deleted = record.deleted,
+            tenant_code = string.IsNullOrWhiteSpace(record.tenant_code) ? TenantState.TenantCode : record.tenant_code,
+            usercode = TenantState.UserCode > 0 ? TenantState.UserCode : record.usercode
+        };
+        formError = "";
+        showEditor = true;
+    }
+
+    private void CloseEditor()
+    {
+        if (!isSaving)
+        {
+            showEditor = false;
+        }
+    }
+
+    private async Task SaveAdviceAsync()
+    {
+        formError = "";
+        if (editingRecord.advise_id > 0 ? !CanEdit : !CanCreate)
+        {
+            formError = "You do not have permission to save this cash advice.";
+            return;
+        }
+        if (editingRecord.dcode <= 0)
+        {
+            formError = "Select a doctor.";
+            return;
+        }
+        if (editingRecord.amount <= 0)
+        {
+            formError = "Enter a total amount greater than zero.";
+            return;
+        }
+        if (editingRecord.pmc1_amount < 0 || editingRecord.pmc2_amount < 0 || editingRecord.pmc3_amount < 0)
+        {
+            formError = "Payment mode amounts cannot be negative.";
+            return;
+        }
+        if ((editingRecord.pmc1 is null && editingRecord.pmc1_amount != 0) ||
+            (editingRecord.pmc2 is null && editingRecord.pmc2_amount != 0) ||
+            (editingRecord.pmc3 is null && editingRecord.pmc3_amount != 0))
+        {
+            formError = "Select a pay mode for each non-zero payment amount.";
+            return;
+        }
+
+        isSaving = true;
+        try
+        {
+            editingRecord.usercode = TenantState.UserCode > 0 ? TenantState.UserCode : editingRecord.usercode;
+            editingRecord.tenant_code = TenantState.TenantCode;
+            var isUpdate = editingRecord.advise_id > 0;
+            var endpoint = isUpdate
+                ? "api/DoctorCashAdvice/update"
+                : "api/DoctorCashAdvice/insert";
+            object payload = isUpdate
+                ? new
+                {
+                    advise_id = editingRecord.advise_id,
+                    dcode = editingRecord.dcode,
+                    amount = editingRecord.amount,
+                    pmc1 = editingRecord.pmc1,
+                    pmc2 = editingRecord.pmc2,
+                    pmc3 = editingRecord.pmc3,
+                    pmc1_amount = editingRecord.pmc1_amount,
+                    pmc2_amount = editingRecord.pmc2_amount,
+                    pmc3_amount = editingRecord.pmc3_amount,
+                    deleted = editingRecord.deleted,
+                    tenant_code = editingRecord.tenant_code,
+                    usercode = editingRecord.usercode
+                }
+                : new
+                {
+                    dcode = editingRecord.dcode,
+                    amount = editingRecord.amount,
+                    pmc1 = editingRecord.pmc1,
+                    pmc2 = editingRecord.pmc2,
+                    pmc3 = editingRecord.pmc3,
+                    pmc1_amount = editingRecord.pmc1_amount,
+                    pmc2_amount = editingRecord.pmc2_amount,
+                    pmc3_amount = editingRecord.pmc3_amount,
+                    usercode = editingRecord.usercode
+                };
+            using var request = CreateApiRequest(HttpMethod.Post, endpoint, payload);
+            using var response = await HttpClientFactory.CreateClient("Medico").SendAsync(request);
+            await EnsureSuccessAsync(response, endpoint);
+            showEditor = false;
+            await LoadDataAsync();
+            ToastService.ShowSuccess(isUpdate
+                ? "Cash advice updated successfully."
+                : "Cash advice created successfully.");
+        }
+        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or OperationCanceledException or JsonException)
+        {
+            formError = $"Unable to save cash advice: {ex.Message}";
+        }
+        finally
+        {
+            isSaving = false;
+        }
+    }
+
+    private async Task DeleteAdviceAsync(DoctorCashAdviceModel record)
+    {
+        if (!CanDelete)
+        {
+            ToastService.ShowError("You do not have permission to delete cash advice.");
+            return;
+        }
+
+        var confirmed = await JS.InvokeAsync<bool>(
+            "confirm",
+            $"Delete cash advice for {GetDoctorName(record.dcode)}?");
+        if (!confirmed)
+        {
+            return;
+        }
+
+        deletingAdviceId = record.advise_id;
+        try
+        {
+            var endpoint = $"api/DoctorCashAdvice/delete?advise_id={record.advise_id}";
+            using var request = CreateApiRequest(HttpMethod.Get, endpoint);
+            using var response = await HttpClientFactory.CreateClient("Medico").SendAsync(request);
+            await EnsureSuccessAsync(response, endpoint);
+            await LoadDataAsync();
+            ToastService.ShowSuccess("Cash advice deleted successfully.");
+        }
+        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or OperationCanceledException)
+        {
+            ToastService.ShowError($"Unable to delete cash advice: {ex.Message}");
+        }
+        finally
+        {
+            deletingAdviceId = null;
+        }
+    }
+
+    private static async Task EnsureSuccessAsync(HttpResponseMessage response, string endpoint)
+    {
+        var content = await response.Content.ReadAsStringAsync();
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new InvalidOperationException($"Request to {endpoint} failed with HTTP {(int)response.StatusCode}: {content}");
+        }
+
+        if (string.IsNullOrWhiteSpace(content))
+        {
+            return;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(content);
+            var root = document.RootElement;
+            if (root.ValueKind == JsonValueKind.Object &&
+                root.TryGetProperty("success", out var success) &&
+                success.ValueKind == JsonValueKind.False)
+            {
+                var message = root.TryGetProperty("message", out var messageElement)
+                    ? messageElement.GetString()
+                    : null;
+                throw new InvalidOperationException(message ?? $"Request to {endpoint} was rejected.");
+            }
+        }
+        catch (JsonException)
+        {
+        }
+    }
+
+    private string GetDoctorName(int doctorCode)
+    {
+        var doctor = doctors.FirstOrDefault(item => item.dcode == doctorCode);
+        return doctor?.GetFormattedName() ?? $"Doctor #{doctorCode}";
+    }
+
+    private static string GetDoctorName(DoctorMasterModel doctor) => doctor.GetFormattedName();
+
+    private string GetPaymodeName(int? code)
+    {
+        if (!code.HasValue)
+        {
+            return "Pay mode not selected";
+        }
+        var paymode = paymodes.FirstOrDefault(item => item.pmcode == code.Value);
+        return paymode is null ? $"Pay mode #{code.Value}" : GetPaymodeName(paymode);
+    }
+
+    private static string GetPaymodeName(PaymodeMasterModel paymode) =>
+        string.IsNullOrWhiteSpace(paymode.shortname) ? paymode.name ?? "Pay mode" : paymode.shortname;
+
+    private static string GetPaymodeCode(PaymodeMasterModel paymode) =>
+        decimal.ToInt32(paymode.pmcode).ToString(CultureInfo.InvariantCulture);
+
+    private int? GetSelectedPaymode(int slot) => slot switch
+    {
+        0 => editingRecord.pmc1,
+        1 => editingRecord.pmc2,
+        _ => editingRecord.pmc3
+    };
+
+    private decimal GetPaymentAmount(int slot) => slot switch
+    {
+        0 => editingRecord.pmc1_amount,
+        1 => editingRecord.pmc2_amount,
+        _ => editingRecord.pmc3_amount
+    };
+
+    private void SetPaymode(int slot, string? value)
+    {
+        int? paymodeCode = int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed)
+            ? parsed
+            : null;
+        switch (slot)
+        {
+            case 0:
+                editingRecord.pmc1 = paymodeCode;
+                if (!paymodeCode.HasValue) editingRecord.pmc1_amount = 0;
+                break;
+            case 1:
+                editingRecord.pmc2 = paymodeCode;
+                if (!paymodeCode.HasValue) editingRecord.pmc2_amount = 0;
+                break;
+            default:
+                editingRecord.pmc3 = paymodeCode;
+                if (!paymodeCode.HasValue) editingRecord.pmc3_amount = 0;
+                break;
+        }
+    }
+
+    private void SetPaymentAmount(int slot, string? value)
+    {
+        var amount = decimal.TryParse(value, NumberStyles.Number, CultureInfo.InvariantCulture, out var parsed)
+            ? parsed
+            : 0m;
+        switch (slot)
+        {
+            case 0: editingRecord.pmc1_amount = amount; break;
+            case 1: editingRecord.pmc2_amount = amount; break;
+            default: editingRecord.pmc3_amount = amount; break;
+        }
+    }
+
+    private IEnumerable<(string Name, decimal Amount)> GetPayments(DoctorCashAdviceModel record)
+    {
+        if (record.pmc1.HasValue || record.pmc1_amount != 0)
+            yield return (GetPaymodeName(record.pmc1), record.pmc1_amount);
+        if (record.pmc2.HasValue || record.pmc2_amount != 0)
+            yield return (GetPaymodeName(record.pmc2), record.pmc2_amount);
+        if (record.pmc3.HasValue || record.pmc3_amount != 0)
+            yield return (GetPaymodeName(record.pmc3), record.pmc3_amount);
+    }
+
+    private static string FormatAmount(decimal amount) => amount.ToString("C2", CultureInfo.GetCultureInfo("en-IN"));
+}
