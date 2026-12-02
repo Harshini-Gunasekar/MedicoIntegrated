@@ -34,7 +34,7 @@
 
 
 
-<div class="billing-wrapper" style="@(showBillingScreen && !showTodayVisitModal ? null : "display: none;")">
+<div class="billing-wrapper @(Embedded ? "billing-wrapper-embedded" : string.Empty)" style="@(showBillingScreen && !showTodayVisitModal ? null : "display: none;")">
     @if (showOpenShiftPromptModal)
     {
         <div class="modal-backdrop" style="position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; z-index: 12000; background: rgba(15, 23, 42, 0.6); backdrop-filter: blur(4px);" @onclick="CancelOpenShiftPrompt"></div>
@@ -1120,6 +1120,9 @@
 @code {
     [Parameter]
     public string? OpIdStr { get; set; }
+    [Parameter] public bool Embedded { get; set; }
+    [Parameter] public IPRegistrationModel.IpRegistrationModel? InitialIpAdmission { get; set; }
+    [Parameter] public SharedComponents.Rcl.Models.CustomerModel? InitialPatient { get; set; }
 
     private string? savedRequestGuid = null;
     private bool printWithLetterhead = true;
@@ -2189,7 +2192,10 @@
                 if (activeUserCode > 0) billModel.usercode = activeUserCode;
                 await CheckCounterShiftOpenAsync(showPrompt: true);
                 StateHasChanged();
-                _ = LoadCustomersCacheAsync();
+                if (!Embedded)
+                {
+                    _ = LoadCustomersCacheAsync();
+                }
             }
             catch (Exception ex)
             {
@@ -2719,9 +2725,18 @@
         showBillingScreen = !string.IsNullOrWhiteSpace(OpIdStr);
         RoleService.OnPermissionsChanged += HandlePermissionsChanged;
         EvaluateRights();
-        await LoadLookupDataAsync();
+        PrefillEmbeddedAdmission();
+        var initialOpId = OpIdStr;
+        var initialBillLoad = string.IsNullOrWhiteSpace(initialOpId)
+            ? null
+            : HmsBillingService.GetBillByGuidAsync(initialOpId);
+        var lookupLoad = LoadLookupDataAsync();
+        await lookupLoad;
         _isLookupDataLoaded = true;
-        await ProcessCurrentParametersAsync();
+        var hasMatchingInitialBill = initialBillLoad != null &&
+                                     string.Equals(initialOpId, OpIdStr, StringComparison.OrdinalIgnoreCase);
+        var initialBill = hasMatchingInitialBill ? await initialBillLoad! : null;
+        await ProcessCurrentParametersAsync(initialBill, hasMatchingInitialBill);
         EvaluateRights();
     }
 
@@ -2733,7 +2748,7 @@
         }
     }
 
-    private async Task ProcessCurrentParametersAsync()
+    private async Task ProcessCurrentParametersAsync(HmsBillResponse? preloadedBill = null, bool hasPreloadedBill = false)
     {
         if (OpIdStr != _loadedOpIdStr)
         {
@@ -2743,7 +2758,11 @@
             {
                 showBillingScreen = true;
                 showTodayVisitModal = false;
-                await LoadExistingBillOrRegistrationAsync(OpIdStr, clearFormFirst: true);
+                await LoadExistingBillOrRegistrationAsync(
+                    OpIdStr,
+                    clearFormFirst: true,
+                    preloadedBill: preloadedBill,
+                    hasPreloadedBill: hasPreloadedBill);
             }
             else if (BillingStateSvc != null && BillingStateSvc.HasState)
             {
@@ -2754,6 +2773,57 @@
                 ClearForm(preserveSearchQuery: !string.IsNullOrWhiteSpace(patientSearchQuery));
             }
         }
+    }
+
+    private void PrefillEmbeddedAdmission()
+    {
+        if (!Embedded || InitialIpAdmission == null)
+        {
+            return;
+        }
+
+        var admission = InitialIpAdmission;
+        var patient = InitialPatient?.custid == admission.custid ? InitialPatient : null;
+        if (patient != null && !allCustomersCache.Any(c => c.custid == patient.custid))
+        {
+            allCustomersCache.Add(patient);
+        }
+
+        var patientName = patient?.namewithinitials;
+        if (string.IsNullOrWhiteSpace(patientName))
+        {
+            patientName = !string.IsNullOrWhiteSpace(patient?.name) ? patient.name : admission.patient_name;
+        }
+        if (string.IsNullOrWhiteSpace(patientName))
+        {
+            patientName = $"Patient ID {admission.custid}";
+        }
+
+        billModel.ip_id = admission.ip_id;
+        billModel.op_id = null;
+        billModel.custid = (long)admission.custid;
+        billModel.dcode = admission.dcode;
+        billModel.consultantdcode = admission.dcode;
+        billModel.patient_name = patientName;
+        billModel.mobileno = !string.IsNullOrWhiteSpace(patient?.mobile) ? patient.mobile : admission.mobile;
+        billModel.gender = patient?.gender;
+        billModel.ageyears = patient?.ageyears.ToString();
+        billModel.agemonths = patient?.agemonths.ToString();
+        billModel.agedays = patient?.agedays.ToString();
+        billModel.ftcode = patient?.ftcode is > 0 ? patient.ftcode.Value : billModel.ftcode;
+        selectedIpNo = !string.IsNullOrWhiteSpace(admission.ip_no) ? admission.ip_no : "-";
+        selectedOpNo = "-";
+
+        if (patient?.dateofbirth.HasValue == true)
+        {
+            billModel.dateofbirth = patient.dateofbirth.Value.ToString("yyyy-MM-dd");
+            dobSelected = DateOnly.FromDateTime(patient.dateofbirth.Value);
+        }
+
+        SetPatientPrefix(patientName, patient?.nametitile, billModel.gender);
+        patientSearchQuery = $"{patientName} (CUST-{admission.custid})";
+        selectedPatientBadgeVisible = true;
+        showPatientDropdown = false;
     }
 
     private void CloseBillingPatientList()
@@ -2802,6 +2872,12 @@
 
         async Task LoadRegistrationsAsync()
         {
+            if (Embedded)
+            {
+                allRegistrations = new();
+                return;
+            }
+
             try
             {
                 allRegistrations = await AppointmentBookingService.GetAllOpRegistrationsAsync() ?? new();
@@ -2815,6 +2891,12 @@
 
         async Task LoadActiveAdmissionsAsync()
         {
+            if (Embedded && InitialIpAdmission != null)
+            {
+                activeAdmissions = new() { InitialIpAdmission };
+                return;
+            }
+
             try
             {
                 activeAdmissions = await IpRegistrationService.GetActiveAdmissionsAsync() ?? new();
@@ -2961,7 +3043,11 @@
         return null;
     }
 
-    private async Task LoadExistingBillOrRegistrationAsync(string opIdStr, bool clearFormFirst = false)
+    private async Task LoadExistingBillOrRegistrationAsync(
+        string opIdStr,
+        bool clearFormFirst = false,
+        HmsBillResponse? preloadedBill = null,
+        bool hasPreloadedBill = false)
     {
         if (string.IsNullOrWhiteSpace(opIdStr)) return;
 
@@ -2974,6 +3060,7 @@
                 ClearForm();
                 if (preserveBh > 0) billModel.enteredbhcode = preserveBh;
                 if (preserveCnt > 0) billModel.cntcode = preserveCnt;
+                PrefillEmbeddedAdmission();
             }
             _loadedOpIdStr = opIdStr;
 
@@ -3011,7 +3098,9 @@
             }
 
             // 0. Try to load as a direct edit (requestguid)
-            var billResp = await HmsBillingService.GetBillByGuidAsync(opIdStr);
+            var billResp = hasPreloadedBill
+                ? preloadedBill
+                : await HmsBillingService.GetBillByGuidAsync(opIdStr);
             if (billResp != null && !string.IsNullOrEmpty(billResp.requestguid))
             {
                 bool isDirectMatch = string.Equals(billResp.requestguid, opIdStr, StringComparison.OrdinalIgnoreCase);
@@ -3044,18 +3133,24 @@
                     }
 
                     decimal resolvedCustId = billResp.custid ?? (reg != null ? reg.custid : 0);
+                    var initialPatient = Embedded && InitialPatient?.custid == resolvedCustId
+                        ? InitialPatient
+                        : null;
                     var customerDetails = resolvedCustId > 0
                         ? allCustomersCache?.FirstOrDefault(c => c.custid == resolvedCustId)
                         : null;
-                    if (resolvedCustId > 0 &&
+                    if (!Embedded && resolvedCustId > 0 &&
                         (customerDetails == null || string.IsNullOrWhiteSpace(customerDetails.nametitile)))
                     {
                         customerDetails = await FetchCustomerByIdAsync(resolvedCustId);
                     }
+                    var patientDetails = customerDetails ?? initialPatient;
                     string patName = billResp.patient_name;
-                    if ((string.IsNullOrWhiteSpace(patName) || patName.StartsWith("Patient ID", StringComparison.OrdinalIgnoreCase)) && customerDetails != null)
+                    if (string.IsNullOrWhiteSpace(patName) || patName.StartsWith("Patient ID", StringComparison.OrdinalIgnoreCase))
                     {
-                        var resolved = string.IsNullOrEmpty(customerDetails.namewithinitials) ? customerDetails.name : customerDetails.namewithinitials;
+                        var resolved = patientDetails == null
+                            ? InitialIpAdmission?.patient_name
+                            : (string.IsNullOrEmpty(patientDetails.namewithinitials) ? patientDetails.name : patientDetails.namewithinitials);
                         if (!string.IsNullOrWhiteSpace(resolved)) patName = resolved;
                     }
 
@@ -3068,7 +3163,7 @@
                         custid = resolvedCustId,
                         patient_name = patName,
                         mobileno = billResp.mobileno,
-                        gender = string.IsNullOrWhiteSpace(billResp.gender) ? customerDetails?.gender : billResp.gender,
+                        gender = string.IsNullOrWhiteSpace(billResp.gender) ? patientDetails?.gender : billResp.gender,
                         dateofbirth = billResp.dateofbirth,
                         ageyears = billResp.ageyears,
                         dcode = resolvedDcode,
@@ -3133,7 +3228,7 @@
                         }
                     }
 
-                    SetPatientPrefix(billModel.patient_name, customerDetails?.nametitile, billModel.gender);
+                    SetPatientPrefix(billModel.patient_name, patientDetails?.nametitile ?? InitialPatient?.nametitile, billModel.gender);
 
                     if (!string.IsNullOrEmpty(billModel.dateofbirth) && DateOnly.TryParse(billModel.dateofbirth, out var parsedDob))
                     {
@@ -3175,19 +3270,25 @@
                     {
                         billModel = existingBill;
                         ResolveBillPaymodes(null);
+                        var initialPatient = Embedded && InitialPatient?.custid == billModel.custid
+                            ? InitialPatient
+                            : null;
                         var customerDetails = billModel.custid > 0
                             ? allCustomersCache?.FirstOrDefault(c => c.custid == billModel.custid)
                             : null;
-                        if (billModel.custid > 0 && (customerDetails == null || string.IsNullOrWhiteSpace(customerDetails.nametitile)))
+                        if (!Embedded && billModel.custid > 0 && (customerDetails == null || string.IsNullOrWhiteSpace(customerDetails.nametitile)))
                         {
                             customerDetails = await FetchCustomerByIdAsync(billModel.custid);
                         }
-                        if ((string.IsNullOrWhiteSpace(billModel.patient_name) || billModel.patient_name.StartsWith("Patient ID", StringComparison.OrdinalIgnoreCase)) && customerDetails != null)
+                        var patientDetails = customerDetails ?? initialPatient;
+                        if (string.IsNullOrWhiteSpace(billModel.patient_name) || billModel.patient_name.StartsWith("Patient ID", StringComparison.OrdinalIgnoreCase))
                         {
-                            var resolved = string.IsNullOrEmpty(customerDetails.namewithinitials) ? customerDetails.name : customerDetails.namewithinitials;
+                            var resolved = patientDetails == null
+                                ? InitialIpAdmission?.patient_name
+                                : (string.IsNullOrEmpty(patientDetails.namewithinitials) ? patientDetails.name : patientDetails.namewithinitials);
                             if (!string.IsNullOrWhiteSpace(resolved)) billModel.patient_name = resolved;
                         }
-                        if (string.IsNullOrWhiteSpace(billModel.gender)) billModel.gender = customerDetails?.gender;
+                        if (string.IsNullOrWhiteSpace(billModel.gender)) billModel.gender = patientDetails?.gender;
 
                         var regMatch = allRegistrations.FirstOrDefault(r => r.op_id == opId || r.booking_id == opId);
                         selectedOpNo = regMatch?.op_no ?? billModel.op_id;
@@ -3210,7 +3311,7 @@
                             }
                         }
                         
-                        SetPatientPrefix(billModel.patient_name, customerDetails?.nametitile, billModel.gender);
+                        SetPatientPrefix(billModel.patient_name, patientDetails?.nametitile ?? InitialPatient?.nametitile, billModel.gender);
 
                         if (!string.IsNullOrEmpty(billModel.dateofbirth) && DateOnly.TryParse(billModel.dateofbirth, out var parsedDob))
                         {
@@ -3349,7 +3450,9 @@
                     billModel.patient_name = ipMatch.patient_name;
                     billModel.mobileno = ipMatch.mobile;
 
-                    var custMatch = await FetchCustomerByIdAsync(ipMatch.custid);
+                    var custMatch = Embedded
+                        ? (InitialPatient?.custid == ipMatch.custid ? InitialPatient : null)
+                        : await FetchCustomerByIdAsync(ipMatch.custid);
                     if (custMatch != null)
                     {
                         var resolvedName = string.IsNullOrEmpty(custMatch.namewithinitials) ? custMatch.name : custMatch.namewithinitials;

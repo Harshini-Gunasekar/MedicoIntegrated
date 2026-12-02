@@ -53,8 +53,13 @@
     }
 </style>
 
-<PageTitle>Bed Transfer Master - Medico Portal</PageTitle>
+@if (!Embedded)
+{
+    <PageTitle>Bed Transfer Master - Medico Portal</PageTitle>
+}
 
+@if (!Embedded)
+{
 <div class="referral-page bed-transfer-page lc-fadeInUp">
 @if (!hasViewRight)
 {
@@ -166,6 +171,7 @@ else
     </div>
 }
 </div>
+}
 
 @* --- FORM SECTION (Modal) --- *@
 @if (showForm)
@@ -317,6 +323,14 @@ else
 }
 
 @code {
+    [Parameter] public Guid? InitialIpId { get; set; }
+    [Parameter] public bool Embedded { get; set; }
+    [Parameter] public IPRegistrationModel.IpRegistrationModel? InitialIpAdmission { get; set; }
+    [Parameter] public int? InitialCurrentBedCode { get; set; }
+    [Parameter] public SharedComponents.Rcl.Models.CustomerModel? InitialPatient { get; set; }
+    [Parameter] public EventCallback OnClose { get; set; }
+    [Parameter] public EventCallback OnTransferCompleted { get; set; }
+
     private List<BedTransferModel> transfers = new();
     private List<IPRegistrationModel.IpRegistrationModel> activeAdmissions = new();
     private List<FloorMasterModel> floorsList = new();
@@ -337,6 +351,10 @@ else
     private int currentUserCode = 0;
     private bool hasViewRight = false;
     private bool hasCreateRight = false;
+    private bool initialTransferSelectionHandled;
+    private bool initialTransferPermissionNoticeShown;
+    private bool embeddedMetadataLoaded;
+    private bool embeddedMetadataLoading;
 
     private static bool IsAdminRole(string? role)
     {
@@ -476,11 +494,15 @@ else
         {
             bool previousViewRight = hasViewRight;
             EvaluateRights();
-            if (!previousViewRight && hasViewRight && (transfers == null || !transfers.Any()))
+            if (!previousViewRight && hasViewRight)
             {
-                await LoadTransfers();
+                if (!Embedded && (transfers == null || !transfers.Any()))
+                {
+                    await LoadTransfers();
+                }
                 await LoadMetadata();
             }
+            await TryOpenInitialTransferAsync();
             StateHasChanged();
         });
     }
@@ -533,6 +555,11 @@ else
 
     protected override async Task OnInitializedAsync()
     {
+        if (Embedded && InitialPatient != null)
+        {
+            customers.Add(InitialPatient);
+        }
+
         if (TenantState?.UserCode > 0)
         {
             currentUserCode = TenantState.UserCode;
@@ -548,9 +575,13 @@ else
         if (hasViewRight)
         {
             isLoading = true;
-            await LoadTransfers();
+            if (!Embedded)
+            {
+                await LoadTransfers();
+            }
             await LoadMetadata();
             isLoading = false;
+            await TryOpenInitialTransferAsync();
         }
     }
 
@@ -585,13 +616,28 @@ else
                 {
                     isLoading = true;
                     StateHasChanged();
-                    await LoadCustomersAsync();
-                    if (transfers == null || !transfers.Any())
+                    if (Embedded)
+                    {
+                        if (InitialPatient != null && !customers.Any(customer => customer.custid == InitialPatient.custid))
+                        {
+                            customers.Add(InitialPatient);
+                        }
+                    }
+                    else
+                    {
+                        await LoadCustomersAsync();
+                    }
+                    if (!Embedded && (transfers == null || !transfers.Any()))
                     {
                         await LoadTransfers();
                         await LoadMetadata();
                     }
+                    else if (Embedded && !embeddedMetadataLoaded && !embeddedMetadataLoading)
+                    {
+                        await LoadMetadata();
+                    }
                 }
+                await TryOpenInitialTransferAsync();
             }
             catch (Exception ex)
             {
@@ -603,6 +649,47 @@ else
                 StateHasChanged();
             }
         }
+    }
+
+    private async Task TryOpenInitialTransferAsync()
+    {
+        if (!Embedded || initialTransferSelectionHandled || !InitialIpId.HasValue)
+        {
+            return;
+        }
+
+        if (!hasViewRight || !hasCreateRight)
+        {
+            if (!initialTransferPermissionNoticeShown)
+            {
+                var message = !hasViewRight
+                    ? "You do not have permission to view bed transfers."
+                    : "You do not have permission to perform bed transfers.";
+                ToastService.ShowError(message);
+                initialTransferPermissionNoticeShown = true;
+            }
+            return;
+        }
+
+        var admission = activeAdmissions.FirstOrDefault(item => item.ip_id == InitialIpId.Value)
+            ?? (InitialIpAdmission?.ip_id == InitialIpId.Value ? InitialIpAdmission : null);
+        if (admission == null)
+        {
+            return;
+        }
+
+        if (!activeAdmissions.Any(item => item.ip_id == admission.ip_id))
+        {
+            activeAdmissions.Add(admission);
+        }
+        if (!ipRegistrations.Any(item => item.ip_id == admission.ip_id))
+        {
+            ipRegistrations.Add(admission);
+        }
+
+        initialTransferSelectionHandled = true;
+        NewTransfer();
+        await SelectAdmissionFromDropdown(admission);
     }
 
     private string GetPatientName(decimal? custId, string? lastVisitIdOrAdmissionName = null)
@@ -791,27 +878,59 @@ else
 
     private async Task LoadMetadata()
     {
+        if (Embedded && (embeddedMetadataLoaded || embeddedMetadataLoading))
+        {
+            return;
+        }
+        if (Embedded)
+        {
+            embeddedMetadataLoading = true;
+        }
+
         try
         {
             floorsList = await FloorService.GetFloorMastersAsync();
             roomTypes = await RoomTypeService.GetRoomTypeMastersAsync();
             beds = await BedService.GetBedMastersAsync();
             availableBeds = await BedService.GetAvailableBedsAsync();
-            activeAdmissions = await IpService.GetIpRegistrationsAsync("ADMITTED");
+            activeAdmissions = Embedded && InitialIpAdmission != null
+                ? new() { InitialIpAdmission }
+                : await IpService.GetIpRegistrationsAsync("ADMITTED");
 
             nursesList = await NurseService.GetNurseMastersAsync();
             nursesList = nursesList.Where(n => n.deleted != true).ToList();
 
-            var active = await IpService.GetIpRegistrationsAsync("ADMITTED");
-            var discharged = await IpService.GetIpRegistrationsAsync("DISCHARGED");
-            var cancelled = await IpService.GetIpRegistrationsAsync("CANCELLED");
-            ipRegistrations = active.Concat(discharged).Concat(cancelled).ToList();
+            if (Embedded && InitialIpAdmission != null)
+            {
+                ipRegistrations = new() { InitialIpAdmission };
+            }
+            else
+            {
+                var active = await IpService.GetIpRegistrationsAsync("ADMITTED");
+                var discharged = await IpService.GetIpRegistrationsAsync("DISCHARGED");
+                var cancelled = await IpService.GetIpRegistrationsAsync("CANCELLED");
+                ipRegistrations = active.Concat(discharged).Concat(cancelled).ToList();
+            }
 
-            _ = EnsureCustomersForAdmissionsAsync();
+            if (!Embedded)
+            {
+                _ = EnsureCustomersForAdmissionsAsync();
+            }
+            else
+            {
+                embeddedMetadataLoaded = true;
+            }
         }
         catch (Exception ex)
         {
             Console.WriteLine($"Error loading metadata: {ex.Message}");
+        }
+        finally
+        {
+            if (Embedded)
+            {
+                embeddedMetadataLoading = false;
+            }
         }
     }
 
@@ -878,6 +997,23 @@ else
         if (adm != null)
         {
             current.custid = adm.custid;
+            current.lastvisitid = adm.ip_id.ToString();
+            current.admitteddate = adm.admitdate;
+
+            var selectedBedCode = Embedded && InitialIpId == adm.ip_id && InitialCurrentBedCode.HasValue
+                ? InitialCurrentBedCode
+                : adm.bedcode;
+            var selectedBed = selectedBedCode.HasValue
+                ? beds.FirstOrDefault(bed => bed.bedcode == selectedBedCode.Value)
+                : null;
+            current.currentfloor = selectedBed?.flrcode ?? adm.flrcode;
+            current.currentroom = selectedBed?.rmtcode ?? adm.rmtcode;
+            current.currentbed = selectedBedCode;
+            current.transfloor = current.currentfloor;
+            current.transroom = current.currentroom;
+            current.transbed = null;
+            _selectedTargetBedCode = "";
+
             var c = customers.FirstOrDefault(c => c.custid.ToString() == adm.custid.ToString() || c.custid == adm.custid);
             if (c == null && adm.custid > 0)
             {
@@ -888,17 +1024,6 @@ else
                 }
             }
             current.custcode = c?.custcode;
-            current.lastvisitid = adm.ip_id.ToString();
-            current.admitteddate = adm.admitdate;
-            current.currentfloor = adm.flrcode;
-            current.currentroom = adm.rmtcode;
-            current.currentbed = adm.bedcode;
-
-            // Default target selection to current location (except target bed, which defaults to null)
-            current.transfloor = adm.flrcode;
-            current.transroom = adm.rmtcode;
-            current.transbed = null;
-            _selectedTargetBedCode = "";
             await InvokeAsync(StateHasChanged);
             PrintPayload();
         }
@@ -964,14 +1089,24 @@ else
             bool success = await BedTransferService.InsertBedTransferAsync(current);
             if (success)
             {
-                await LoadTransfers();
-                // Refresh active admissions and available beds
-                activeAdmissions = await IpService.GetIpRegistrationsAsync("ADMITTED");
-                availableBeds = await BedService.GetAvailableBedsAsync();
-                _ = EnsureCustomersForAdmissionsAsync();
+                if (!Embedded)
+                {
+                    await LoadTransfers();
+                }
+                if (!Embedded)
+                {
+                    activeAdmissions = await IpService.GetIpRegistrationsAsync("ADMITTED");
+                    availableBeds = await BedService.GetAvailableBedsAsync();
+                    _ = EnsureCustomersForAdmissionsAsync();
+                }
                 ToastService.ShowSuccess("Bed transfer completed successfully!");
                 showForm = false;
                 StateHasChanged();
+                if (Embedded)
+                {
+                    await OnTransferCompleted.InvokeAsync();
+                    await OnClose.InvokeAsync();
+                }
             }
             else
             {
@@ -984,7 +1119,7 @@ else
         }
     }
 
-    private void CloseForm()
+    private async Task CloseForm()
     {
         current = new BedTransferModel();
         _selectedLastVisitId = "";
@@ -992,6 +1127,10 @@ else
         selectedAdmissionSearchName = "";
         showForm = false;
         isSubmitted = false;
+        if (Embedded)
+        {
+            await OnClose.InvokeAsync();
+        }
     }
 
     private string selectedAdmissionSearchName = "";
@@ -1062,7 +1201,12 @@ else
                 patientName = $"Patient #{a.custid}";
             }
         }
-        var bedName = beds.FirstOrDefault(b => b.bedcode == a.bedcode)?.bedname ?? a.bedcode?.ToString() ?? "No Bed";
+        var selectedBedCode = Embedded && InitialIpId == a.ip_id && InitialCurrentBedCode.HasValue
+            ? InitialCurrentBedCode
+            : a.bedcode;
+        var bedName = selectedBedCode.HasValue
+            ? beds.FirstOrDefault(b => b.bedcode == selectedBedCode.Value)?.bedname ?? selectedBedCode.Value.ToString()
+            : "No Bed";
         selectedAdmissionSearchName = $"{patientName} - {a.ip_no} (Bed: {bedName})";
         selectedLastVisitId = a.ip_id.ToString();
         showAdmissionDropdown = false;

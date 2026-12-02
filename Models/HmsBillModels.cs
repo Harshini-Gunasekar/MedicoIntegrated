@@ -217,6 +217,7 @@ namespace Booking.Models
         public string op_id { get; set; } = string.Empty;   // op_registration.op_id (GUID text)
         public int? enteredbhcode { get; set; }              // branch of the cash counter
         public int? cntcode { get; set; }                    // cash counter code (must have an open shift)
+        public int usercode { get; set; }
     }
 
     public class HmsPayModeSourceRow
@@ -285,6 +286,7 @@ namespace Booking.Models
         public int item_count { get; set; }
         public double gross_amount { get; set; }
         public double discount_amount { get; set; }
+        public double roundoff { get; set; }
         public double discount { get; set; }
         public double gross { get; set; }
         public double net { get; set; }
@@ -586,6 +588,7 @@ namespace Booking.Models
         public int bill_count { get; set; }
         public double gross_amount { get; set; }
         public double discount_amount { get; set; }
+        public double roundoff { get; set; }
         public double net_amount { get; set; }
         public double collected_amount { get; set; }
         public double? due_collected { get; set; }
