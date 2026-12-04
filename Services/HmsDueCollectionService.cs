@@ -438,6 +438,26 @@ namespace Booking.Services
         {
             try
             {
+                if (string.IsNullOrWhiteSpace(request.reference_no))
+                {
+                    request.reference_no = "-";
+                }
+                foreach (var item in request.items)
+                {
+                    if (string.IsNullOrWhiteSpace(item.reference_no))
+                    {
+                        item.reference_no = "-";
+                    }
+                }
+
+                var payloadJson = System.Text.Json.JsonSerializer.Serialize(
+                    request,
+                    new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)
+                    {
+                        WriteIndented = true
+                    });
+                Console.WriteLine($"CollectBulkDueAsync payload:{Environment.NewLine}{payloadJson}");
+
                 var response = await _http.PostAsJsonAsync("api/HmsDueCollection/collect/bulk", request);
                 if (response.IsSuccessStatusCode)
                 {

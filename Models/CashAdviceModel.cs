@@ -1,9 +1,6 @@
 using Dapper.Contrib.Extensions;
 
-namespace Medico_Backend.Model
-{
-    [Table("doctor_cash_advice")]
-    public class DoctorCashAdviceModel
+public class DoctorCashAdviceModel
     {
         [Key]
         public long advise_id { get; set; }
@@ -33,19 +30,6 @@ namespace Medico_Backend.Model
         public DateTime entereddate { get; set; }
 
         public DateTime ibsdate { get; set; }
+
+        public string? notes { get; set; }
     }
-
-    // Common response wrapper used by the class + controller
-    public class ApiResult<T>
-    {
-        public bool Success { get; set; }
-        public string Message { get; set; } = string.Empty;
-        public T? Data { get; set; }
-
-        public static ApiResult<T> Ok(T? data, string message = "Success") =>
-            new() { Success = true, Message = message, Data = data };
-
-        public static ApiResult<T> Fail(string message) =>
-            new() { Success = false, Message = message };
-    }
-}
