@@ -249,7 +249,7 @@
                                             }
                                         }
                                     </td>
-                                    <td><span class="badge bg-light text-dark border font-mono">@(book.custid > 0 ? book.custid.ToString() : "-")</span></td>
+                                    <td><span class="badge bg-light text-dark border font-mono">@GetPatientUhid(book)</span></td>
                                     <td><span class="patient-phone-val">@GetPatientPhone(book)</span></td>
                                     <td class="doctor-name-val">Dr. @GetDoctorName(book.dcode)</td>
                                     @if (labSetting.is_slot_required != false)
@@ -1025,6 +1025,7 @@
     private List<SharedComponents.Rcl.Models.CustomerModel> allCustomers = new();
     private List<AppointmentBookingModel> allBookings = new();
     private List<AppointmentBookingModel> filteredBookings = new();
+    private Dictionary<decimal, string> patientCustCodes = new();
 
     // Filters state (Defaults to current date)
     private DateTime? filterDate = DateTime.UtcNow.ToIndianTime().Date;
@@ -1477,6 +1478,17 @@
         catch { }
         await LoadDoctorsAsync();
         await LoadBookingsAsync();
+        if (allBookings.Any(book => string.IsNullOrWhiteSpace(book.custcode)))
+        {
+            try
+            {
+                await LoadPatientCustCodesAsync();
+            }
+            catch (Exception ex)
+            {
+                ToastService.ShowWarning($"Patient UHID codes are unavailable: {ex.Message}");
+            }
+        }
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -1499,6 +1511,49 @@
         var pat = allCustomers.FirstOrDefault(c => c.custid == book.custid);
         if (pat == null) return $"CUST-{book.custid}";
         return string.IsNullOrEmpty(pat.namewithinitials) ? pat.name : pat.namewithinitials;
+    }
+
+    private string GetPatientUhid(AppointmentBookingModel book)
+    {
+        if (!string.IsNullOrWhiteSpace(book.custcode)) return book.custcode.Trim();
+        if (patientCustCodes.TryGetValue(book.custid, out var custcode) && !string.IsNullOrWhiteSpace(custcode))
+        {
+            return custcode;
+        }
+
+        var patient = allCustomers.FirstOrDefault(customer => customer.custid == book.custid);
+        return string.IsNullOrWhiteSpace(patient?.custcode) ? "-" : patient.custcode.Trim();
+    }
+
+    private async Task LoadPatientCustCodesAsync()
+    {
+        using var client = ClientFactory.CreateClient("LabCareUrl");
+        if (!string.IsNullOrWhiteSpace(TenantState?.TenantCode))
+        {
+            client.DefaultRequestHeaders.Remove("tenant_code");
+            client.DefaultRequestHeaders.Add("tenant_code", TenantState.TenantCode);
+        }
+        if (!string.IsNullOrWhiteSpace(TenantState?.AuthToken))
+        {
+            client.DefaultRequestHeaders.Authorization =
+                new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", TenantState.AuthToken);
+        }
+
+        using var response = await client.GetAsync("api/customer/getcus");
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new HttpRequestException(
+                $"Unable to load patient UHID codes ({(int)response.StatusCode} {response.ReasonPhrase}).");
+        }
+
+        var customers = await response.Content.ReadFromJsonAsync<List<SharedComponents.Rcl.Models.CustomerModel>>()
+            ?? throw new System.Text.Json.JsonException("The customer endpoint returned no customer list.");
+        patientCustCodes = customers
+            .Where(customer => !string.IsNullOrWhiteSpace(customer.custcode))
+            .GroupBy(customer => customer.custid)
+            .ToDictionary(
+                group => (decimal)group.Key,
+                group => group.First().custcode!.Trim());
     }
 
     private string GetPatientName(decimal custid)

@@ -76,6 +76,7 @@ namespace Booking.Services
                 if (string.IsNullOrWhiteSpace(setting.inventory_bill_seq_mode)) setting.inventory_bill_seq_mode = "OLD";
                 if (!setting.pharmacy_purchase_against_master.HasValue) setting.pharmacy_purchase_against_master = false;
                 if (!setting.status_change_on_casesheet_save.HasValue) setting.status_change_on_casesheet_save = false;
+                if (!setting.is_net_payable_required.HasValue) setting.is_net_payable_required = true;
 
                 _cachedSetting = setting;
                 _cachedTenantCode = currentTenant;
@@ -101,7 +102,8 @@ namespace Booking.Services
                     enable_combo_registration = false,
                     auto_route_billing_after_register = false,
                     pharmacy_purchase_against_master = false,
-                    status_change_on_casesheet_save = false
+                    status_change_on_casesheet_save = false,
+                    is_net_payable_required = true
                 };
             }
         }

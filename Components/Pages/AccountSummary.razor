@@ -95,6 +95,11 @@
                 <div class="account-summary-final-total-split">
                     <span>Cash <strong>@Money(TotalCashCollected)</strong></span>
                     <span>UPI <strong>@Money(TotalUpiCollected)</strong></span>
+                    <span>Card <strong>@Money(TotalCardCollected)</strong></span>
+                    @foreach (var mode in OtherTotalPaymodes)
+                    {
+                        <span>@mode.paymode <strong>@Money(mode.amount)</strong></span>
+                    }
                 </div>
                 <strong class="account-summary-final-total-amount">@Money(TotalAmountCollected)</strong>
             </footer>
@@ -145,12 +150,21 @@
                             <span>Net Bill Amount</span><strong>@Money(HospitalNetAmount)</strong>
                         </div>
                         <div class="pharmacy-summary-detail-trigger" role="button" tabindex="0"
+                             aria-label="View OP old due collection details"
+                             @onclick="() => OpenBillAmountDetailsAsync(BillingSection.Op, BillingAmountType.OldDueCollected)"
+                             @onkeydown="e => OnBillAmountMetricKeyDown(e, BillingSection.Op, BillingAmountType.OldDueCollected)">
+                            <span>Old Due Collected</span><strong>@Money(HospitalOldDueCollected)</strong>
+                        </div>
+                        <div class="account-summary-op-total-amount">
+                            <span>Total Amount</span><strong>@Money(HospitalTotalAmount)</strong>
+                        </div>
+                        <div class="pharmacy-summary-detail-trigger" role="button" tabindex="0"
                              aria-label="View OP collected amount details"
                              @onclick="() => OpenBillAmountDetailsAsync(BillingSection.Op, BillingAmountType.Collected)"
                              @onkeydown="e => OnBillAmountMetricKeyDown(e, BillingSection.Op, BillingAmountType.Collected)">
                             <span>Collected Amt</span><strong>@Money(HospitalCollected)</strong>
                         </div>
-                        <div class="pharmacy-summary-detail-trigger" role="button" tabindex="0"
+                        <div class="pharmacy-summary-detail-trigger account-summary-op-balance-metric" role="button" tabindex="0"
                              aria-label="View OP balance details"
                              @onclick="() => OpenBillAmountDetailsAsync(BillingSection.Op, BillingAmountType.Balance)"
                              @onkeydown="e => OnBillAmountMetricKeyDown(e, BillingSection.Op, BillingAmountType.Balance)">
@@ -174,6 +188,10 @@
                             }
                         </tbody>
                     </table>
+                    <div class="account-summary-cancelled-total">
+                        <span>Cancelled Amt</span>
+                        <strong>@Money(HospitalCancelledBillAmount)</strong>
+                    </div>
                     <div class="account-summary-card-final">
                         <span>Final OP Collected</span>
                         <strong class="pharmacy-summary-detail-trigger" role="button" tabindex="0"
@@ -475,6 +493,7 @@
         Discount,
         Net,
         Collected,
+        OldDueCollected,
         Balance
     }
 
@@ -517,7 +536,13 @@
     private double HospitalRoundOffAmount => HospitalCollections.Sum(row => row.roundoff);
     private double HospitalNetAmount => HospitalCollections.Sum(CategoryNetAmount);
     private double HospitalBalanceAmount => HospitalCollections.Sum(CategoryDueAmount);
-    private double HospitalCollected => HospitalCollections.Sum(CategoryCollectedAmount);
+    private double HospitalCollected =>
+        HospitalCollections.Sum(CategoryCollectedAmount) + HospitalOldDueCollected;
+    private double HospitalOldDueCollected =>
+        HospitalCollections.Sum(row => row.due_collected.GetValueOrDefault());
+    private double HospitalTotalAmount => HospitalNetAmount + HospitalOldDueCollected;
+    private double HospitalCancelledBillAmount =>
+        HospitalCollections.Sum(row => row.cancelled_bill_total_amount.GetValueOrDefault());
     private double HospitalIpGrossAmount => HospitalIpCollections.Sum(CategoryGrossAmount);
     private double HospitalIpDiscountAmount => HospitalIpCollections.Sum(CategoryDiscountAmount);
     private double HospitalIpRoundOffAmount => HospitalIpCollections.Sum(row => row.roundoff);
@@ -581,9 +606,7 @@
     private double PharmacyOldDueCollected =>
         PharmacyCollections.Any(row => row.due_collected.HasValue)
             ? PharmacyCollections.Sum(row => row.due_collected.GetValueOrDefault())
-            : reportData == null ? 0 :
-              reportData.total_due_cleared != 0 ? reportData.total_due_cleared :
-              reportData.due_cleared_today;
+            : reportData?.due_cleared_by_paymode.Sum(mode => mode.amount) ?? 0;
     private double PharmacyCollected =>
         PharmacyCollections.Any(row => row.total_collected.HasValue)
             ? PharmacyCollections.Sum(row => row.total_collected.GetValueOrDefault())
@@ -645,12 +668,13 @@
             AggregatePaymodes(PharmacyCollections)
                 .Concat(reportData?.due_cleared_by_paymode ?? new List<HmsOpPaymodeAmount>()));
 
-    private List<HmsOpPaymodeAmount> HospitalIpCashUpiPaymodes =>
+    private List<HmsOpPaymodeAmount> HospitalIpAllPaymodes =>
         AggregatePaymodes(
             HospitalIpPaymodes.Concat(
-                reportData?.advance_collected_by_paymode ?? new List<HmsOpPaymodeAmount>()))
-            .Where(IsCashOrUpi)
-            .ToList();
+                reportData?.advance_collected_by_paymode ?? new List<HmsOpPaymodeAmount>()));
+
+    private List<HmsOpPaymodeAmount> HospitalIpCashUpiPaymodes =>
+        HospitalIpAllPaymodes.Where(IsCashOrUpi).ToList();
 
     private List<HmsOpPaymodeAmount> PharmacyPaymodesAfterReturns
     {
@@ -681,6 +705,33 @@
 
     private List<HmsOpPaymodeAmount> PharmacyCashUpiPaymodes =>
         PharmacyPaymodesAfterReturns.Where(IsCashOrUpi).ToList();
+
+    private List<HmsOpPaymodeAmount> TotalCollectedPaymodes
+    {
+        get
+        {
+            var paymodes = AggregatePaymodes(
+                HospitalPaymodes
+                    .Concat(HospitalIpAllPaymodes)
+                    .Concat(PharmacyPaymodes));
+
+            foreach (var salesReturn in PharmacySalesReturnsInRange.Where(IsRefundedPharmacySalesReturn))
+            {
+                DeductSalesReturnFromPaymode(
+                    paymodes,
+                    (double)salesReturn.refundamount.GetValueOrDefault(),
+                    salesReturn.paymentmode);
+            }
+
+            return paymodes;
+        }
+    }
+
+    private List<HmsOpPaymodeAmount> OtherTotalPaymodes =>
+        TotalCollectedPaymodes
+            .Where(mode => !IsCashOrUpi(mode) &&
+                           !HmsOpCategoryAmountRow.IsCard(mode.paymode, mode.pmcode))
+            .ToList();
 
     private static void DeductSalesReturnFromPaymode(
         List<HmsOpPaymodeAmount> paymodes,
@@ -727,6 +778,12 @@
         HmsOpCategoryAmountRow.IsCash(mode.paymode, mode.pmcode) ||
         HmsOpCategoryAmountRow.IsUpi(mode.paymode, mode.pmcode);
 
+    private static bool IsRefundedPharmacySalesReturn(sales_return_master salesReturn) =>
+        salesReturn.refundamount.GetValueOrDefault() > 0 &&
+        !string.IsNullOrWhiteSpace(salesReturn.paymentmode) &&
+        !string.IsNullOrWhiteSpace(salesReturn.cnttid) &&
+        salesReturn.referenceno?.StartsWith("SR-REFUNDED:", StringComparison.OrdinalIgnoreCase) == true;
+
     private static List<HmsOpPaymodeAmount> AggregatePaymodes(IEnumerable<HmsOpCategoryAmountRow> rows) =>
         AggregatePaymodes(rows.SelectMany(row => row.paymodes ?? new List<HmsOpPaymodeAmount>()));
 
@@ -746,13 +803,11 @@
     private double TotalAmountCollected =>
         HospitalCollected + HospitalIpFinalCollected + PharmacyFinalCollected - CashAdviceTotal;
     private double TotalCashCollected =>
-        SumPaymodeAmount(HospitalPaymodes, HmsOpCategoryAmountRow.IsCash) +
-        SumPaymodeAmount(HospitalIpCashUpiPaymodes, HmsOpCategoryAmountRow.IsCash) +
-        SumPaymodeAmount(PharmacyPaymodes, HmsOpCategoryAmountRow.IsCash);
+        SumPaymodeAmount(TotalCollectedPaymodes, HmsOpCategoryAmountRow.IsCash);
     private double TotalUpiCollected =>
-        SumPaymodeAmount(HospitalPaymodes, HmsOpCategoryAmountRow.IsUpi) +
-        SumPaymodeAmount(HospitalIpCashUpiPaymodes, HmsOpCategoryAmountRow.IsUpi) +
-        SumPaymodeAmount(PharmacyPaymodes, HmsOpCategoryAmountRow.IsUpi);
+        SumPaymodeAmount(TotalCollectedPaymodes, HmsOpCategoryAmountRow.IsUpi);
+    private double TotalCardCollected =>
+        SumPaymodeAmount(TotalCollectedPaymodes, HmsOpCategoryAmountRow.IsCard);
     private double CashAdviceTotal =>
         doctorCashAdvice?.total_amount ??
         doctorCashAdviceAmount ??
@@ -1018,14 +1073,7 @@
             doctorCashAdviceAmount = loadedDoctorCashAdviceAmount;
 
             pharmacySalesReturnError = "";
-            if (reportData?.categories?.Any(row => IsPharmacyCategory(row.category) && row.sales_return.HasValue) != true)
-            {
-                await LoadPharmacySalesReturnsAsync();
-            }
-            else
-            {
-                pharmacySalesReturns.Clear();
-            }
+            await LoadPharmacySalesReturnsAsync();
 
             try
             {
@@ -1135,6 +1183,21 @@
                         amount = group.Sum(mode => mode.amount)
                     })
                     .ToList();
+                var duePaymodes = IsIpCategory(department.dept) || IsPharmacyCategory(department.dept)
+                    ? new List<HmsOpPaymodeAmount>()
+                    : fastSummary.paymode_wise
+                        .Where(mode =>
+                            string.Equals(mode.dept, department.dept, StringComparison.OrdinalIgnoreCase) &&
+                            !string.IsNullOrWhiteSpace(mode.source) &&
+                            mode.source.Contains("DUE", StringComparison.OrdinalIgnoreCase))
+                        .GroupBy(mode => mode.paymode?.Trim() ?? "", StringComparer.OrdinalIgnoreCase)
+                        .Where(group => !string.IsNullOrWhiteSpace(group.Key))
+                        .Select(group => new HmsOpPaymodeAmount
+                        {
+                            paymode = group.Key,
+                            amount = group.Sum(mode => mode.amount)
+                        })
+                        .ToList();
 
                 return new HmsOpCategoryAmountRow
                 {
@@ -1154,7 +1217,7 @@
                     due_collected = department.due_collected,
                     sales_return = department.sales_return,
                     cancelled_bill_total_amount = department.cancelled_bill_total_amount,
-                    paymodes = billPaymodes
+                    paymodes = billPaymodes.Concat(duePaymodes).ToList()
                 };
             })
             .ToList();
@@ -1164,6 +1227,7 @@
         var ipCategory = categories.FirstOrDefault(category => IsIpCategory(category.category));
         var duePaymodes = fastSummary.paymode_wise
             .Where(mode =>
+                IsPharmacyCategory(mode.dept) &&
                 !string.IsNullOrWhiteSpace(mode.source) &&
                 mode.source.Contains("DUE", StringComparison.OrdinalIgnoreCase))
             .Select(mode => new HmsOpPaymodeAmount
@@ -1444,6 +1508,7 @@
             BillingAmountType.Discount => "Discount",
             BillingAmountType.Net => "Net Bill Amount",
             BillingAmountType.Collected => "Collected Amount",
+            BillingAmountType.OldDueCollected => "Old Due Collected",
             BillingAmountType.Balance => "Balance",
             _ => "Amount"
         };
@@ -1457,6 +1522,20 @@
 
         try
         {
+            var opOldDueRows = section == BillingSection.Op &&
+                               amountType is BillingAmountType.OldDueCollected or BillingAmountType.Collected
+                ? await LoadOpOldDueDetailsAsync()
+                : new List<HmsOldDueClearedBillRow>();
+
+            if (section == BillingSection.Op && amountType == BillingAmountType.OldDueCollected)
+            {
+                pharmacyDetailsRows = opOldDueRows
+                    .Select(CreateOpOldDueDetailRow)
+                    .OrderByDescending(row => row.Date)
+                    .ToList();
+                return;
+            }
+
             var result = await HmsBillingService.ListBillsAsync(new HmsBillFilterRequest
             {
                 bhcode = selectedBhCode > 0 ? selectedBhCode : null,
@@ -1503,6 +1582,14 @@
                 })
                 .OrderByDescending(row => row.Date)
                 .ToList();
+
+            if (section == BillingSection.Op && amountType == BillingAmountType.Collected)
+            {
+                pharmacyDetailsRows.AddRange(opOldDueRows.Select(CreateOpOldDueDetailRow));
+                pharmacyDetailsRows = pharmacyDetailsRows
+                    .OrderByDescending(row => row.Date)
+                    .ToList();
+            }
         }
         catch (Exception ex)
         {
@@ -1514,6 +1601,87 @@
             isPharmacyDetailsLoading = false;
         }
     }
+
+    private async Task<List<HmsOldDueClearedBillRow>> LoadOpOldDueDetailsAsync()
+    {
+        var response = await HmsBillingService.GetOpCategoryCollectionReportAsync(
+            fromDate,
+            toDate,
+            selectedBhCode > 0 ? selectedBhCode : null,
+            selectedCntCode > 0 ? selectedCntCode : null,
+            tenantCode: DefaultTenant,
+            authToken: AuthToken);
+        if (response == null)
+        {
+            throw new InvalidOperationException("OP old due collection details could not be loaded.");
+        }
+
+        var (pharmacyDueLoaded, pharmacyDueMessage, pharmacyDueRecords) =
+            await PharmacyDueCollectionService.GetAllDueCollectionsAsync(DefaultTenant);
+        if (!pharmacyDueLoaded)
+        {
+            throw new InvalidOperationException(
+                $"Pharmacy due records could not be checked: {pharmacyDueMessage}");
+        }
+
+        var pharmacyDueKeys = new HashSet<(DateTime Date, string BillNo, decimal Amount)>();
+        foreach (var record in pharmacyDueRecords)
+        {
+            var master = record.master;
+            if (master == null || master.deleted)
+            {
+                continue;
+            }
+
+            var date = master.requestdate != default ? master.requestdate : master.createddate;
+            if (date.Date < fromDate.Date || date.Date > toDate.Date ||
+                (!string.IsNullOrWhiteSpace(DefaultTenant) &&
+                 !string.IsNullOrWhiteSpace(master.tenantcode) &&
+                 !string.Equals(master.tenantcode.Trim(), DefaultTenant.Trim(), StringComparison.OrdinalIgnoreCase)) ||
+                (selectedBhCode > 0 && master.bh_code.HasValue && master.bh_code.Value != selectedBhCode) ||
+                (selectedCntCode > 0 && master.cntcode.HasValue && master.cntcode.Value != selectedCntCode))
+            {
+                continue;
+            }
+
+            foreach (var detail in record.details ?? new())
+            {
+                if (detail.collectedamount <= 0 || string.IsNullOrWhiteSpace(detail.billno))
+                {
+                    continue;
+                }
+
+                pharmacyDueKeys.Add((
+                    date.Date,
+                    NormalizeDueBillNo(detail.billno),
+                    decimal.Round(detail.collectedamount, 2)));
+            }
+        }
+
+        return response.due_cleared_bills
+            .Where(row =>
+                row.amount_cleared > 0 &&
+                row.receipt_date.HasValue &&
+                row.receipt_date.Value.Date >= fromDate.Date &&
+                row.receipt_date.Value.Date <= toDate.Date &&
+                !pharmacyDueKeys.Contains((
+                    row.receipt_date.Value.Date,
+                    NormalizeDueBillNo(row.bill_no),
+                    decimal.Round((decimal)row.amount_cleared, 2))))
+            .ToList();
+    }
+
+    private static string NormalizeDueBillNo(string? billNo) =>
+        string.IsNullOrWhiteSpace(billNo) ? string.Empty : billNo.Trim().ToUpperInvariant();
+
+    private static PharmacySummaryDetailRow CreateOpOldDueDetailRow(HmsOldDueClearedBillRow row) => new()
+    {
+        Date = row.receipt_date,
+        Reference = string.IsNullOrWhiteSpace(row.bill_no) ? row.receipt_no : row.bill_no,
+        Patient = row.patient_name,
+        PaymentOrStatus = string.IsNullOrWhiteSpace(row.paymode) ? "Old Due" : $"Old Due - {row.paymode}",
+        Amount = (decimal)row.amount_cleared
+    };
 
     private Task OnBillAmountMetricKeyDown(
         KeyboardEventArgs args,

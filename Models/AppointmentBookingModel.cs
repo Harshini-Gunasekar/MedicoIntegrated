@@ -14,6 +14,8 @@ namespace Booking.Models
         public Guid booking_id { get; set; } = Guid.NewGuid();
         public string? booking_no { get; set; }
         public decimal custid { get; set; }
+        [NotMapped]
+        public string? custcode { get; set; }
         public int dcode { get; set; }
 
         [JsonConverter(typeof(FlexibleNullableGuidConverter))]

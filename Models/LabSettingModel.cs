@@ -187,6 +187,8 @@ namespace Booking.Models
         public bool? pharmacy_purchase_against_master { get; set; } = false;
         // Change patient/OP status automatically when a case sheet is saved.
         public bool? status_change_on_casesheet_save { get; set; } = false;
+        // Show and require payment details in the Billing Portal.
+        public bool? is_net_payable_required { get; set; } = true;
         // Shift timing: FIXED = system closes at shift_end_time (or midnight); VARIABLE = user closes / closes at midnight
         public string? shift_timing_mode { get; set; } = "VARIABLE";
         public string? shift_end_time { get; set; }   // "HH:mm", used only when FIXED
