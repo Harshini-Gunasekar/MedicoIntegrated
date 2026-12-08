@@ -93,6 +93,9 @@ namespace medico_backend.Model
             public int? ageyears { get; set; }
 
             [Write(false)]
+            public DateTime? dateofbirth { get; set; }
+
+            [Write(false)]
             public bool? isvip { get; set; }
 
             [Write(false)]

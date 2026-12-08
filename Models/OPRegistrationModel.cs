@@ -82,6 +82,9 @@ namespace Booking.Models
             public int? ageyears { get; set; }
 
             [Write(false)]
+            public DateTime? dateofbirth { get; set; }
+
+            [Write(false)]
             [JsonConverter(typeof(FlexibleNullableBoolConverter))]
             public bool? isvip { get; set; }
 

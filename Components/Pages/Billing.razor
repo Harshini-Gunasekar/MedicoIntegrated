@@ -238,9 +238,9 @@
         </div>
 
         <div class="patient-details-horizontal">
-            <div class="patient-info-item">
+            <div class="patient-info-item patient-name-item">
                 <span class="info-label">Patient Name</span>
-                <span class="info-value">@GetPatientDisplayName()</span>
+                <span class="info-value patient-name-value">@GetPatientDisplayName()</span>
             </div>
             <div class="patient-info-item">
                 <span class="info-label">UHID</span>
@@ -1957,6 +1957,7 @@
         billModel.mobileno = item.Mobile;
         billModel.dcode = item.Dcode;
         billModel.consultantdcode = item.Dcode;
+        ApplyPatientDemographics(item.Gender, item.AgeYears, null, null, item.DateOfBirth);
 
         if (item.IsIpAdmission || (item.IpId.HasValue && item.IpId.Value != Guid.Empty))
         {
@@ -1973,27 +1974,15 @@
             selectedIpNo = "-";
         }
 
-        // Apply cached customer demographics if present
+        // Keep cached non-demographic fields while the Patient Master details load.
         var cachedCust = billModel.custid > 0
             ? allCustomersCache?.FirstOrDefault(c => c.custid == billModel.custid)
             : null;
-        if (billModel.custid > 0)
+        if (cachedCust != null)
         {
-            if (cachedCust != null)
+            if (cachedCust.ftcode.HasValue && cachedCust.ftcode.Value > 0)
             {
-                if (!string.IsNullOrWhiteSpace(cachedCust.gender)) billModel.gender = cachedCust.gender;
-                billModel.ageyears = cachedCust.ageyears.ToString();
-                billModel.agemonths = cachedCust.agemonths.ToString();
-                billModel.agedays = cachedCust.agedays.ToString();
-                if (cachedCust.dateofbirth.HasValue)
-                {
-                    billModel.dateofbirth = cachedCust.dateofbirth.Value.ToString("yyyy-MM-dd");
-                    dobSelected = DateOnly.FromDateTime(cachedCust.dateofbirth.Value);
-                }
-                if (cachedCust.ftcode.HasValue && cachedCust.ftcode.Value > 0)
-                {
-                    billModel.ftcode = cachedCust.ftcode.Value;
-                }
+                billModel.ftcode = cachedCust.ftcode.Value;
             }
         }
         SetPatientPrefix(billModel.patient_name, cachedCust?.nametitile, billModel.gender);
@@ -2014,42 +2003,11 @@
         // Render immediately so user sees the patient on screen in 0ms!
         StateHasChanged();
 
-        // 2. Fetch demographic details asynchronously if not already in cache
-        var selectedCustomer = billModel.custid > 0
-            ? allCustomersCache?.FirstOrDefault(c => c.custid == billModel.custid)
-            : null;
-        if (billModel.custid > 0 && (selectedCustomer == null || string.IsNullOrWhiteSpace(selectedCustomer.nametitile)))
-        {
-            _ = Task.Run(async () =>
-            {
-                try
-                {
-                    var cust = await FetchCustomerByIdAsync(billModel.custid);
-                    if (cust != null)
-                    {
-                        await InvokeAsync(() =>
-                        {
-                            if (!string.IsNullOrWhiteSpace(cust.gender)) billModel.gender = cust.gender;
-                            SetPatientPrefix(billModel.patient_name, cust.nametitile, billModel.gender);
-                            billModel.ageyears = cust.ageyears.ToString();
-                            billModel.agemonths = cust.agemonths.ToString();
-                            billModel.agedays = cust.agedays.ToString();
-                            if (cust.dateofbirth.HasValue)
-                            {
-                                billModel.dateofbirth = cust.dateofbirth.Value.ToString("yyyy-MM-dd");
-                                dobSelected = DateOnly.FromDateTime(cust.dateofbirth.Value);
-                            }
-                            if (cust.ftcode.HasValue && cust.ftcode.Value > 0)
-                            {
-                                billModel.ftcode = cust.ftcode.Value;
-                            }
-                            StateHasChanged();
-                        });
-                    }
-                }
-                catch { }
-            });
-        }
+        var selectedCustId = billModel.custid;
+        var demographicsTask = selectedCustId > 0 && !HasCurrentPatientDemographics(selectedCustId)
+            ? FetchCustomerByIdAsync(selectedCustId)
+            : Task.FromResult<SharedComponents.Rcl.Models.CustomerModel?>(null);
+        var demographicsUpdateTask = ApplyCustomerDemographicsWhenLoadedAsync(demographicsTask, selectedCustId);
 
         // 3. Parallel asynchronous check for Advance and fresh Unbilled Charges
         var tasks = new List<Task>();
@@ -2069,6 +2027,8 @@
         RecalculateTotals();
         SaveStateToService();
         StateHasChanged();
+
+        await demographicsUpdateTask;
     }
 
     private void OpenNewPatientModal()
@@ -2627,16 +2587,8 @@
 
         billModel.patient_name = string.IsNullOrEmpty(pat.namewithinitials) ? pat.name : pat.namewithinitials;
         billModel.mobileno = pat.mobile;
-        billModel.gender = pat.gender;
-        SetPatientPrefix(billModel.patient_name, pat.nametitile, pat.gender);
-        billModel.ageyears = pat.ageyears.ToString();
-        billModel.agemonths = pat.agemonths.ToString();
-        billModel.agedays = pat.agedays.ToString();
-        billModel.dateofbirth = pat.dateofbirth?.ToString("yyyy-MM-dd");
-        if (pat.dateofbirth.HasValue)
-        {
-            dobSelected = DateOnly.FromDateTime(pat.dateofbirth.Value);
-        }
+        ApplyPatientDemographics(pat.gender, pat.ageyears, pat.agemonths, pat.agedays, pat.dateofbirth);
+        SetPatientPrefix(billModel.patient_name, pat.nametitile, billModel.gender);
         
         if (pat.ftcode.HasValue && pat.ftcode.Value > 0)
         {
@@ -2649,6 +2601,11 @@
 
         // Render patient details instantly to UI
         StateHasChanged();
+
+        var demographicsTask = pat.custid > 0 && !HasCurrentPatientDemographics(pat.custid)
+            ? FetchCustomerByIdAsync(pat.custid)
+            : Task.FromResult<SharedComponents.Rcl.Models.CustomerModel?>(null);
+        var demographicsUpdateTask = ApplyCustomerDemographicsWhenLoadedAsync(demographicsTask, pat.custid);
 
         // 2. Lookup OP ID asynchronously if not already set
         if (string.IsNullOrEmpty(pat.op_id))
@@ -2683,6 +2640,8 @@
                 Console.Error.WriteLine($"Error retrieving patient op_id: {ex.Message}");
             }
         }
+
+        await demographicsUpdateTask;
 
         // Auto-load ordered tests from Case Sheet and lookup registration details
         if (!string.IsNullOrEmpty(pat.op_id))
@@ -2997,64 +2956,108 @@
         }
     }
 
+    private void ApplyCustomerDemographics(SharedComponents.Rcl.Models.CustomerModel customer)
+    {
+        ApplyPatientDemographics(customer.gender, customer.ageyears, customer.agemonths, customer.agedays, customer.dateofbirth);
+    }
+
+    private void ApplyPatientDemographics(string? gender, int? ageYears, int? ageMonths, int? ageDays, DateTime? dateOfBirth)
+    {
+        billModel.gender = string.IsNullOrWhiteSpace(gender) ? null : gender;
+        var hasAge = ageYears.GetValueOrDefault() != 0 ||
+                     ageMonths.GetValueOrDefault() != 0 ||
+                     ageDays.GetValueOrDefault() != 0 ||
+                     dateOfBirth.HasValue;
+        var resolvedAgeYears = ageYears ?? 0;
+        if (resolvedAgeYears == 0 && dateOfBirth.HasValue)
+        {
+            var today = DateOnly.FromDateTime(DateTime.Today);
+            var dob = DateOnly.FromDateTime(dateOfBirth.Value);
+            resolvedAgeYears = today.Year - dob.Year;
+            if (dob > today.AddYears(-resolvedAgeYears)) resolvedAgeYears--;
+        }
+
+        billModel.ageyears = hasAge ? resolvedAgeYears.ToString() : null;
+        billModel.agemonths = hasAge ? (ageMonths ?? 0).ToString() : null;
+        billModel.agedays = hasAge ? (ageDays ?? 0).ToString() : null;
+        billModel.dateofbirth = dateOfBirth?.ToString("yyyy-MM-dd");
+        dobSelected = dateOfBirth.HasValue
+            ? DateOnly.FromDateTime(dateOfBirth.Value)
+            : null;
+    }
+
+    private bool HasCurrentPatientDemographics(decimal custId)
+    {
+        return billModel.custid == (long)custId &&
+               !string.IsNullOrWhiteSpace(billModel.gender) &&
+               !string.IsNullOrWhiteSpace(billModel.ageyears) &&
+               !string.IsNullOrWhiteSpace(billModel.dateofbirth);
+    }
+
+    private static string? GetCustomerAgeYears(SharedComponents.Rcl.Models.CustomerModel customer)
+    {
+        if (customer.ageyears != 0) return customer.ageyears.ToString();
+        if (!customer.dateofbirth.HasValue)
+        {
+            return customer.agemonths != 0 || customer.agedays != 0 ? "0" : null;
+        }
+
+        var today = DateOnly.FromDateTime(DateTime.Today);
+        var dateOfBirth = DateOnly.FromDateTime(customer.dateofbirth.Value);
+        var ageYears = today.Year - dateOfBirth.Year;
+        if (dateOfBirth > today.AddYears(-ageYears)) ageYears--;
+        return ageYears.ToString();
+    }
+
     private async Task<SharedComponents.Rcl.Models.CustomerModel?> FetchCustomerByIdAsync(decimal custId)
     {
         if (custId <= 0) return null;
-
-        var cached = allCustomersCache.FirstOrDefault(c => c.custid == (long)custId);
-        if (cached != null && !string.IsNullOrWhiteSpace(cached.name))
-        {
-            return cached;
-        }
 
         try
         {
             using var client = CreateClient(true);
             var response = await client.GetAsync($"api/Customer/get?custid={custId}");
-            if (response.IsSuccessStatusCode)
+            if (!response.IsSuccessStatusCode)
             {
-                var rawJson = await response.Content.ReadAsStringAsync();
-                var cust = Newtonsoft.Json.JsonConvert.DeserializeObject<SharedComponents.Rcl.Models.CustomerModel>(rawJson);
-                if (cust != null && cust.custid == (long)custId && !string.IsNullOrWhiteSpace(cust.name))
-                {
-                    if (!allCustomersCache.Any(c => c.custid == cust.custid))
-                    {
-                        allCustomersCache.Add(cust);
-                    }
-                    return cust;
-                }
+                Console.Error.WriteLine($"Patient master lookup failed with status {response.StatusCode}.");
+                return null;
             }
+
+            var rawJson = await response.Content.ReadAsStringAsync();
+            var customer = rawJson.TrimStart().StartsWith("[", StringComparison.Ordinal)
+                ? Newtonsoft.Json.JsonConvert.DeserializeObject<List<SharedComponents.Rcl.Models.CustomerModel>>(rawJson)?
+                    .FirstOrDefault(c => c.custid == (long)custId)
+                : Newtonsoft.Json.JsonConvert.DeserializeObject<SharedComponents.Rcl.Models.CustomerModel>(rawJson);
+            return customer != null && customer.custid == (long)custId
+                ? customer
+                : null;
         }
         catch (Exception ex)
         {
-            Console.WriteLine($"[FetchCustomerByIdAsync] Error getting customer {custId}: {ex.Message}");
+            Console.Error.WriteLine($"Error fetching patient demographics from Patient Master: {ex.Message}");
+            return null;
+        }
+    }
+
+    private async Task ApplyCustomerDemographicsWhenLoadedAsync(
+        Task<SharedComponents.Rcl.Models.CustomerModel?> demographicsTask,
+        decimal selectedCustId)
+    {
+        var patientMaster = await demographicsTask;
+        if (patientMaster == null || billModel.custid != (long)selectedCustId)
+        {
+            return;
         }
 
-        try
+        ApplyCustomerDemographics(patientMaster);
+        SetPatientPrefix(billModel.patient_name, patientMaster.nametitile, billModel.gender);
+        if (patientMaster.ftcode.HasValue && patientMaster.ftcode.Value > 0)
         {
-            using var client = CreateClient(true);
-            var response = await client.GetAsync($"api/Customer/search?key={custId}");
-            if (response.IsSuccessStatusCode)
-            {
-                var rawJson = await response.Content.ReadAsStringAsync();
-                var list = Newtonsoft.Json.JsonConvert.DeserializeObject<List<SharedComponents.Rcl.Models.CustomerModel>>(rawJson);
-                var match = list?.FirstOrDefault(c => c.custid == (long)custId);
-                if (match != null)
-                {
-                    if (!allCustomersCache.Any(c => c.custid == match.custid))
-                    {
-                        allCustomersCache.Add(match);
-                    }
-                    return match;
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"[FetchCustomerByIdAsync] Error searching customer {custId}: {ex.Message}");
+            billModel.ftcode = patientMaster.ftcode.Value;
         }
 
-        return null;
+        SaveStateToService();
+        StateHasChanged();
     }
 
     private async Task LoadExistingBillOrRegistrationAsync(
@@ -3150,15 +3153,17 @@
                     var initialPatient = Embedded && InitialPatient?.custid == resolvedCustId
                         ? InitialPatient
                         : null;
+                    var hasCurrentPatientDemographics = resolvedCustId > 0 && HasCurrentPatientDemographics(resolvedCustId);
+                    var selectedGender = hasCurrentPatientDemographics ? billModel.gender : null;
+                    var selectedDob = hasCurrentPatientDemographics ? billModel.dateofbirth : null;
+                    var selectedAgeYears = hasCurrentPatientDemographics ? billModel.ageyears : null;
+                    var patientMaster = !Embedded && resolvedCustId > 0 && !hasCurrentPatientDemographics
+                        ? await FetchCustomerByIdAsync(resolvedCustId)
+                        : null;
                     var customerDetails = resolvedCustId > 0
                         ? allCustomersCache?.FirstOrDefault(c => c.custid == resolvedCustId)
                         : null;
-                    if (!Embedded && resolvedCustId > 0 &&
-                        (customerDetails == null || string.IsNullOrWhiteSpace(customerDetails.nametitile)))
-                    {
-                        customerDetails = await FetchCustomerByIdAsync(resolvedCustId);
-                    }
-                    var patientDetails = customerDetails ?? initialPatient;
+                    var patientDetails = customerDetails ?? patientMaster ?? initialPatient;
                     string patName = billResp.patient_name;
                     if (string.IsNullOrWhiteSpace(patName) || patName.StartsWith("Patient ID", StringComparison.OrdinalIgnoreCase))
                     {
@@ -3177,9 +3182,19 @@
                         custid = resolvedCustId,
                         patient_name = patName,
                         mobileno = billResp.mobileno,
-                        gender = string.IsNullOrWhiteSpace(billResp.gender) ? patientDetails?.gender : billResp.gender,
-                        dateofbirth = billResp.dateofbirth,
-                        ageyears = billResp.ageyears,
+                        gender = !string.IsNullOrWhiteSpace(selectedGender)
+                            ? selectedGender
+                            : !string.IsNullOrWhiteSpace(patientMaster?.gender)
+                                ? patientMaster.gender
+                                : billResp.gender,
+                        dateofbirth = !string.IsNullOrWhiteSpace(selectedDob)
+                            ? selectedDob
+                            : patientMaster?.dateofbirth?.ToString("yyyy-MM-dd") ?? billResp.dateofbirth,
+                        ageyears = !string.IsNullOrWhiteSpace(selectedAgeYears)
+                            ? selectedAgeYears
+                            : patientMaster != null
+                                ? GetCustomerAgeYears(patientMaster)
+                                : billResp.ageyears,
                         dcode = resolvedDcode,
                         consultantdcode = resolvedDcode,
                         enteredbhcode = billResp.enteredbhcode ?? 1,
@@ -3282,7 +3297,26 @@
 
                     if (isOpIdMatch || isCustIdMatch)
                     {
+                        var hasSelectedPatientDemographics = existingBill.custid > 0 &&
+                            HasCurrentPatientDemographics(existingBill.custid);
+                        var selectedGender = hasSelectedPatientDemographics ? billModel.gender : null;
+                        var selectedDob = hasSelectedPatientDemographics ? billModel.dateofbirth : null;
+                        var selectedAgeYears = hasSelectedPatientDemographics ? billModel.ageyears : null;
+                        var patientMaster = !Embedded && existingBill.custid > 0 && !hasSelectedPatientDemographics
+                            ? await FetchCustomerByIdAsync(existingBill.custid)
+                            : null;
+
                         billModel = existingBill;
+                        if (hasSelectedPatientDemographics)
+                        {
+                            billModel.gender = selectedGender;
+                            billModel.dateofbirth = selectedDob;
+                            billModel.ageyears = selectedAgeYears;
+                        }
+                        else if (patientMaster != null)
+                        {
+                            ApplyCustomerDemographics(patientMaster);
+                        }
                         ResolveBillPaymodes(null);
                         var initialPatient = Embedded && InitialPatient?.custid == billModel.custid
                             ? InitialPatient
@@ -3290,11 +3324,7 @@
                         var customerDetails = billModel.custid > 0
                             ? allCustomersCache?.FirstOrDefault(c => c.custid == billModel.custid)
                             : null;
-                        if (!Embedded && billModel.custid > 0 && (customerDetails == null || string.IsNullOrWhiteSpace(customerDetails.nametitile)))
-                        {
-                            customerDetails = await FetchCustomerByIdAsync(billModel.custid);
-                        }
-                        var patientDetails = customerDetails ?? initialPatient;
+                        var patientDetails = customerDetails ?? patientMaster ?? initialPatient;
                         if (string.IsNullOrWhiteSpace(billModel.patient_name) || billModel.patient_name.StartsWith("Patient ID", StringComparison.OrdinalIgnoreCase))
                         {
                             var resolved = patientDetails == null
@@ -3302,7 +3332,15 @@
                                 : (string.IsNullOrEmpty(patientDetails.namewithinitials) ? patientDetails.name : patientDetails.namewithinitials);
                             if (!string.IsNullOrWhiteSpace(resolved)) billModel.patient_name = resolved;
                         }
-                        if (string.IsNullOrWhiteSpace(billModel.gender)) billModel.gender = patientDetails?.gender;
+                        if (string.IsNullOrWhiteSpace(billModel.gender)) billModel.gender = patientMaster?.gender;
+                        if (string.IsNullOrWhiteSpace(billModel.ageyears) && patientMaster != null)
+                        {
+                            billModel.ageyears = GetCustomerAgeYears(patientMaster);
+                        }
+                        if (string.IsNullOrWhiteSpace(billModel.dateofbirth) && patientMaster?.dateofbirth.HasValue == true)
+                        {
+                            billModel.dateofbirth = patientMaster.dateofbirth.Value.ToString("yyyy-MM-dd");
+                        }
 
                         var regMatch = allRegistrations.FirstOrDefault(r => r.op_id == opId || r.booking_id == opId);
                         selectedOpNo = regMatch?.op_no ?? billModel.op_id;
@@ -3383,7 +3421,10 @@
                     }
                 }
 
-                var custMatch = await FetchCustomerByIdAsync(reg.custid);
+                var hasCurrentPatientDemographics = HasCurrentPatientDemographics(reg.custid);
+                var custMatch = hasCurrentPatientDemographics
+                    ? allCustomersCache?.FirstOrDefault(c => c.custid == reg.custid)
+                    : await FetchCustomerByIdAsync(reg.custid);
                 if (custMatch != null)
                 {
                     var resolvedName = string.IsNullOrEmpty(custMatch.namewithinitials) ? custMatch.name : custMatch.namewithinitials;
@@ -3395,17 +3436,9 @@
                     {
                         mobile = custMatch.mobile;
                     }
-                    if (!string.IsNullOrWhiteSpace(custMatch.gender))
+                    if (!hasCurrentPatientDemographics)
                     {
-                        billModel.gender = custMatch.gender;
-                    }
-                    billModel.ageyears = custMatch.ageyears.ToString();
-                    billModel.agemonths = custMatch.agemonths.ToString();
-                    billModel.agedays = custMatch.agedays.ToString();
-                    if (custMatch.dateofbirth.HasValue)
-                    {
-                        billModel.dateofbirth = custMatch.dateofbirth.Value.ToString("yyyy-MM-dd");
-                        dobSelected = DateOnly.FromDateTime(custMatch.dateofbirth.Value);
+                        ApplyCustomerDemographics(custMatch);
                     }
                 }
 
@@ -3454,6 +3487,7 @@
 
                 if (ipMatch != null)
                 {
+                    var hasCurrentPatientDemographics = HasCurrentPatientDemographics(ipMatch.custid);
                     billModel.ip_id = ipMatch.ip_id;
                     billModel.op_id = null;
                     selectedIpNo = !string.IsNullOrWhiteSpace(ipMatch.ip_no) ? ipMatch.ip_no : "-";
@@ -3466,7 +3500,9 @@
 
                     var custMatch = Embedded
                         ? (InitialPatient?.custid == ipMatch.custid ? InitialPatient : null)
-                        : await FetchCustomerByIdAsync(ipMatch.custid);
+                        : hasCurrentPatientDemographics
+                            ? allCustomersCache?.FirstOrDefault(c => c.custid == ipMatch.custid)
+                            : await FetchCustomerByIdAsync(ipMatch.custid);
                     if (custMatch != null)
                     {
                         var resolvedName = string.IsNullOrEmpty(custMatch.namewithinitials) ? custMatch.name : custMatch.namewithinitials;
@@ -3478,17 +3514,9 @@
                         {
                             billModel.mobileno = custMatch.mobile;
                         }
-                        if (!string.IsNullOrWhiteSpace(custMatch.gender))
+                        if (!hasCurrentPatientDemographics || Embedded)
                         {
-                            billModel.gender = custMatch.gender;
-                        }
-                        billModel.ageyears = custMatch.ageyears.ToString();
-                        billModel.agemonths = custMatch.agemonths.ToString();
-                        billModel.agedays = custMatch.agedays.ToString();
-                        if (custMatch.dateofbirth.HasValue)
-                        {
-                            billModel.dateofbirth = custMatch.dateofbirth.Value.ToString("yyyy-MM-dd");
-                            dobSelected = DateOnly.FromDateTime(custMatch.dateofbirth.Value);
+                            ApplyCustomerDemographics(custMatch);
                         }
                         if (custMatch.ftcode.HasValue && custMatch.ftcode.Value > 0)
                         {
@@ -4237,7 +4265,17 @@
     private void SelectPatient(OPRegistrationModel.OpRegistrationModel reg, string name, string mobile, bool loadExistingData = true)
     {
         unbilledChargesLoaded = false;
+        var previousCustId = billModel.custid;
         billModel.custid = reg.custid;
+        if (previousCustId != reg.custid)
+        {
+            billModel.gender = null;
+            billModel.ageyears = null;
+            billModel.agemonths = null;
+            billModel.agedays = null;
+            billModel.dateofbirth = null;
+            dobSelected = null;
+        }
         billModel.op_id = reg.op_id.ToString();
         selectedOpNo = reg.op_no;
 
@@ -4258,10 +4296,6 @@
         billModel.consultantdcode = reg.dcode;
         billModel.dcode = reg.dcode;
         var customer = allCustomersCache?.FirstOrDefault(c => c.custid == reg.custid);
-        if (customer != null && !string.IsNullOrWhiteSpace(customer.gender))
-        {
-            billModel.gender = customer.gender;
-        }
         SetPatientPrefix(name, customer?.nametitile, billModel.gender);
 
         patientSearchQuery = $"{name} (CUST-{reg.custid})";

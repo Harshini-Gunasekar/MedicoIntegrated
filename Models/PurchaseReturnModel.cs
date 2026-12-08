@@ -27,6 +27,7 @@ public class purchase_return_lookup_result
     public decimal returnedqty { get; set; }
     public decimal availableqty { get; set; }   // receivedqty - returnedqty
     public decimal packsize { get; set; }
+    public decimal taxpercentage { get; set; }
 
     public long? warehousecode { get; set; }
 }
@@ -41,6 +42,8 @@ public class purchase_return_item_request
 
     public decimal returnqty { get; set; }
     public decimal packsize { get; set; }
+    public decimal taxpercentage { get; set; }
+    public decimal taxamount { get; set; }
 
     public long? warehousecode { get; set; }
     public string? remarks { get; set; }
@@ -75,6 +78,8 @@ public class purchase_return_master
     public decimal totalqty { get; set; }   // returnqty * packsize
     public decimal rate { get; set; }
     public decimal amount { get; set; }     // totalqty * rate
+    public decimal taxpercentage { get; set; }
+    public decimal taxamount { get; set; }  // amount * taxpercentage / 100
 
     public long? warehousecode { get; set; }
     public string? remarks { get; set; }

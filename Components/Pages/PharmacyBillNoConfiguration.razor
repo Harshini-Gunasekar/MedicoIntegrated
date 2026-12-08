@@ -1,0 +1,931 @@
+@page "/pharmacy-billno-configuration"
+@rendermode InteractiveServer
+@using System.Net.Http.Json
+@using System.Text.Json
+@using System.Text.Json.Serialization
+@using Booking.Models
+@using Booking.Helpers
+@inject IHttpClientFactory ClientFactory
+@inject Booking.Services.CounterMasterService CounterService
+@inject Booking.Services.ToastService ToastService
+@inject Microsoft.AspNetCore.Components.Server.ProtectedBrowserStorage.ProtectedLocalStorage SessionStorage
+@inject SharedComponents.Rcl.Services.TenantSessionState TenantState
+@inject Booking.Services.RoleMasterService RoleService
+@inject NavigationManager Navigation
+@inject IJSRuntime JS
+
+<div class="pharmacy-billno-page">
+    <div class="pharmacy-billno-header">
+        <div class="pharmacy-billno-heading">
+            <div class="pharmacy-billno-icon">
+                <span class="material-symbols-outlined">format_list_numbered</span>
+            </div>
+            <div>
+                <h2>Bill No Configuration</h2>
+                <div class="pharmacy-billno-subtitle">
+                    <span class="pharmacy-billno-status-dot"></span>
+                    Pharmacy numbering inventory
+                </div>
+            </div>
+        </div>
+        @if (canManage)
+        {
+            <button type="button" class="pharmacy-billno-add" @onclick="OpenCreateModal">
+                <i class="bi bi-plus-lg"></i> Add New Configuration
+            </button>
+        }
+    </div>
+
+    <section class="pharmacy-billno-table-card">
+        @if (isLoading)
+        {
+            <div class="pharmacy-billno-empty">
+                <span class="spinner-border spinner-border-sm text-primary" role="status"></span>
+                <span>Loading configurations...</span>
+            </div>
+        }
+        else if (configurations.Count == 0)
+        {
+            <div class="pharmacy-billno-empty">
+                <span class="material-symbols-outlined">format_list_numbered</span>
+                <span>No bill number configurations found.</span>
+            </div>
+        }
+        else
+        {
+            <div class="pharmacy-billno-table-scroll">
+                <table class="pharmacy-billno-table">
+                    <thead>
+                        <tr>
+                            <th>S.NO</th>
+                            <th>RECEIPT NAME</th>
+                            <th>SHORTNAME</th>
+                            <th>DEFAULT</th>
+                            <th>RESTART RULE</th>
+                            <th>BRANCH / COUNTER / STORE SCOPE</th>
+                            <th>ROWS USED</th>
+                            <th class="text-center">ACTIONS</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @for (var index = 0; index < configurations.Count; index++)
+                        {
+                            var config = configurations[index];
+                            <tr>
+                                <td><span class="pharmacy-billno-index">@($"{index + 1:00}")</span></td>
+                                <td class="pharmacy-billno-name">@config.name</td>
+                                <td><span class="pharmacy-billno-prefix">@config.shortname</span></td>
+                                <td>
+                                    @if (config.isdefault == true)
+                                    {
+                                        <span class="pharmacy-billno-default">Default</span>
+                                    }
+                                    else
+                                    {
+                                        <span class="text-muted">-</span>
+                                    }
+                                </td>
+                                <td>@GetRestartLabel(config)</td>
+                                <td class="pharmacy-billno-scope">@GetScopeLabel(config)</td>
+                                <td class="pharmacy-billno-row-count">@GetSequenceCount(config)</td>
+                                <td>
+                                    <div class="pharmacy-billno-actions">
+                                        <button type="button" class="pharmacy-billno-icon-button" title="Manage sequences" @onclick="() => OpenSequencesAsync(config)">
+                                            <span class="material-symbols-outlined">format_list_numbered</span>
+                                        </button>
+                                        @if (canManage)
+                                        {
+                                            <button type="button" class="pharmacy-billno-icon-button" title="Edit" @onclick="() => OpenEditModal(config)">
+                                                <span class="material-symbols-outlined">edit</span>
+                                            </button>
+                                            <button type="button" class="pharmacy-billno-icon-button pharmacy-billno-delete" title="Delete" @onclick="() => DeleteConfigurationAsync(config)">
+                                                <span class="material-symbols-outlined">delete</span>
+                                            </button>
+                                        }
+                                    </div>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            <div class="pharmacy-billno-table-footer">
+                Showing 1 to @configurations.Count of @configurations.Count records
+            </div>
+        }
+    </section>
+</div>
+
+@if (showConfigModal)
+{
+    <div class="pharmacy-billno-overlay" @onclick="CloseConfigModal">
+        <section class="pharmacy-billno-modal" @onclick:stopPropagation="true">
+            <header class="pharmacy-billno-modal-header">
+                <h3>@(isEditMode ? "Edit Bill No Configuration" : "New Bill No Configuration")</h3>
+                <button type="button" class="pharmacy-billno-close" @onclick="CloseConfigModal" aria-label="Close">&times;</button>
+            </header>
+            <div class="pharmacy-billno-modal-body">
+                <div class="pharmacy-billno-form-grid">
+                    <label class="pharmacy-billno-field">
+                        <span>Receipt Name *</span>
+                        <input class="form-control" @bind="currentConfig.name" placeholder="Main Pharmacy Store" />
+                    </label>
+                    <label class="pharmacy-billno-field">
+                        <span>Short Name (Prefix) *</span>
+                        <input class="form-control" @bind="currentConfig.shortname" placeholder="MPH" />
+                    </label>
+                    <label class="pharmacy-billno-field pharmacy-billno-field-wide">
+                        <span>Prefix Format *</span>
+                        <input class="form-control" @bind="currentConfig.prefix_format" placeholder="{PREFIX}/{ORDER}/{PERIOD}" />
+                    </label>
+                    <label class="pharmacy-billno-field">
+                        <span>Initial Order No</span>
+                        <input type="number" min="1" class="form-control" @bind="currentConfig.orderno" />
+                    </label>
+                    <label class="pharmacy-billno-field">
+                        <span>Number of Digits</span>
+                        <input type="number" min="1" max="18" class="form-control" @bind="currentConfig.digits" />
+                    </label>
+                    <label class="pharmacy-billno-field">
+                        <span>Restart Rule</span>
+                        <select class="form-control" value="@GetRestartLogic()" @onchange="OnRestartLogicChanged">
+                            <option value="none">Never</option>
+                            <option value="daily">Daily</option>
+                            <option value="monthly">Monthly</option>
+                            <option value="calendaryear">Calendar Year</option>
+                            <option value="financialyear">Financial Year</option>
+                        </select>
+                    </label>
+                    <label class="pharmacy-billno-field">
+                        <span>Branch</span>
+                        <select class="form-control" @bind="currentConfig.bhcode" disabled="@(currentConfig.allbranch == true)">
+                            <option value="">-- Select Branch --</option>
+                            @foreach (var branch in branches)
+                            {
+                                <option value="@branch.bh_code">@branch.name</option>
+                            }
+                        </select>
+                    </label>
+                    <label class="pharmacy-billno-field">
+                        <span>Counter</span>
+                        <select class="form-control" @bind="currentConfig.cntcode" disabled="@(currentConfig.allcounter == true || currentConfig.allbranch == true)">
+                            <option value="">-- Select Counter --</option>
+                            @foreach (var counter in GetCountersForCurrentBranch())
+                            {
+                                <option value="@((int)counter.cntcode)">@counter.name</option>
+                            }
+                        </select>
+                    </label>
+                    <label class="pharmacy-billno-field">
+                        <span>Store / Warehouse</span>
+                        <select class="form-control" @bind="currentConfig.warehousecode" disabled="@(currentConfig.allwarehouse == true)">
+                            <option value="">-- Select Store --</option>
+                            @foreach (var warehouse in warehouses)
+                            {
+                                <option value="@warehouse.warehousecode">@warehouse.warehousename</option>
+                            }
+                        </select>
+                    </label>
+                </div>
+
+                <div class="pharmacy-billno-options">
+                    <label><input type="checkbox" checked="@(currentConfig.allbranch == true)" @onchange="OnAllBranchChanged" /> All Branches</label>
+                    <label><input type="checkbox" checked="@(currentConfig.allcounter == true)" @onchange="OnAllCounterChanged" /> All Counters</label>
+                    <label><input type="checkbox" checked="@(currentConfig.allwarehouse == true)" @onchange="OnAllWarehouseChanged" /> All Stores</label>
+                    <label><input type="checkbox" checked="@(currentConfig.isdefault == true)" @onchange="OnDefaultChanged" /> Default Configuration</label>
+                </div>
+                @if (referenceDataError != null)
+                {
+                    <div class="alert alert-warning mt-3 mb-0">@referenceDataError</div>
+                }
+            </div>
+            <footer class="pharmacy-billno-modal-footer">
+                <button type="button" class="pharmacy-billno-cancel" @onclick="CloseConfigModal" disabled="@isSaving">Cancel</button>
+                <button type="button" class="pharmacy-billno-save" @onclick="SaveConfigurationAsync" disabled="@isSaving">
+                    @if (isSaving)
+                    {
+                        <span class="spinner-border spinner-border-sm"></span>
+                        <span>Saving...</span>
+                    }
+                    else
+                    {
+                        <i class="bi bi-check2"></i>
+                        <span>@(isEditMode ? "Update Configuration" : "Save Configuration")</span>
+                    }
+                </button>
+            </footer>
+        </section>
+    </div>
+}
+
+@if (showSequencesModal && selectedConfig != null)
+{
+    <div class="pharmacy-billno-overlay" @onclick="CloseSequencesModal">
+        <section class="pharmacy-billno-modal pharmacy-billno-sequence-modal" @onclick:stopPropagation="true">
+            <header class="pharmacy-billno-modal-header">
+                <div>
+                    <h3>Bill No Sequences</h3>
+                    <div class="pharmacy-billno-modal-subtitle">@selectedConfig.name (@selectedConfig.shortname)</div>
+                </div>
+                <button type="button" class="pharmacy-billno-close" @onclick="CloseSequencesModal" aria-label="Close">&times;</button>
+            </header>
+            <div class="pharmacy-billno-modal-body pharmacy-billno-sequence-body">
+                @if (isLoadingSequences)
+                {
+                    <div class="pharmacy-billno-empty">
+                        <span class="spinner-border spinner-border-sm text-primary" role="status"></span>
+                        <span>Loading sequence rows...</span>
+                    </div>
+                }
+                else if (selectedSequences.Count == 0)
+                {
+                    <div class="pharmacy-billno-empty">No sequence rows have been created for this configuration yet.</div>
+                }
+                else
+                {
+                    <div class="pharmacy-billno-table-scroll">
+                        <table class="pharmacy-billno-table">
+                            <thead>
+                                <tr>
+                                    <th>BRANCH</th>
+                                    <th>COUNTER</th>
+                                    <th>STORE</th>
+                                    <th>NEXT ORDER NO</th>
+                                    <th>LAST USED</th>
+                                    @if (canManage)
+                                    {
+                                        <th>ACTIONS</th>
+                                    }
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var sequence in selectedSequences)
+                                {
+                                    <tr>
+                                        <td>@GetBranchName(sequence.bhcode)</td>
+                                        <td>@GetCounterName(sequence.cntcode)</td>
+                                        <td>@GetWarehouseName(sequence.warehousecode)</td>
+                                        <td>
+                                            <input class="form-control pharmacy-billno-sequence-order" type="number" min="1"
+                                                   value="@GetSequenceOrder(sequence)"
+                                                   @onchange="e => SetSequenceOrder(sequence, e)"
+                                                   disabled="@(!canManage || isSequenceActionInProgress)" />
+                                        </td>
+                                        <td>@(sequence.last_used_date?.ToString("dd-MM-yyyy") ?? "-")</td>
+                                        @if (canManage)
+                                        {
+                                            <td>
+                                                <div class="pharmacy-billno-actions">
+                                                    <button type="button" class="pharmacy-billno-icon-button" title="Set order number" @onclick="() => SetSequenceAsync(sequence)" disabled="@isSequenceActionInProgress">
+                                                        <span class="material-symbols-outlined">save</span>
+                                                    </button>
+                                                    <button type="button" class="pharmacy-billno-icon-button" title="Reset sequence" @onclick="() => ResetSequenceAsync(sequence)" disabled="@isSequenceActionInProgress">
+                                                        <span class="material-symbols-outlined">restart_alt</span>
+                                                    </button>
+                                                    <button type="button" class="pharmacy-billno-icon-button pharmacy-billno-delete" title="Delete sequence row" @onclick="() => DeleteSequenceAsync(sequence)" disabled="@isSequenceActionInProgress">
+                                                        <span class="material-symbols-outlined">delete</span>
+                                                    </button>
+                                                </div>
+                                            </td>
+                                        }
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+            </div>
+        </section>
+    </div>
+}
+
+@code {
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        NumberHandling = JsonNumberHandling.AllowReadingFromString
+    };
+
+    private readonly List<InvBillNoMaster> configurations = new();
+    private readonly List<InvBillNoSequence> allSequences = new();
+    private readonly List<Booking.Models.BranchModel> branches = new();
+    private readonly List<Medico_Backend.Model.CounterMasterModel> counters = new();
+    private readonly List<warehouse_master> warehouses = new();
+    private readonly Dictionary<long, int> sequenceOrdernos = new();
+
+    private InvBillNoMaster currentConfig = new();
+    private InvBillNoMaster? selectedConfig;
+    private List<InvBillNoSequence> selectedSequences = new();
+    private string defaultTenantCode = "";
+    private string? referenceDataError;
+    private bool canManage;
+    private bool isLoading = true;
+    private bool showConfigModal;
+    private bool showSequencesModal;
+    private bool isEditMode;
+    private bool isSaving;
+    private bool isLoadingSequences;
+    private bool isSequenceActionInProgress;
+
+    protected override void OnInitialized()
+    {
+        var rightsList = TenantState?.UserRightsList?.ToList();
+        var configRights = UserPermissionHelper.GetRights(
+            null, TenantState, rightsList, "Bill No Configuration", "Bill_No_Configuration");
+        var billingRights = UserPermissionHelper.GetRights(
+            null, TenantState, rightsList, "Pharmacy Billing", "Pharmacy_Billing", "Sales Master");
+        canManage = UserPermissionHelper.IsAdmin(null, TenantState)
+            || RoleService.HasRight("Pharmacy", "Bill No Configuration")
+            || RoleService.HasRight("Pharmacy", "Pharmacy Billing")
+            || configRights.Add || configRights.Edit || configRights.Delete
+            || billingRights.Add || billingRights.Edit || billingRights.Delete;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+
+        var tenantResult = await SessionStorage.GetAsync<string>("tenant_code");
+        defaultTenantCode = tenantResult.Success ? tenantResult.Value ?? "" : TenantState.TenantCode ?? "";
+        if (string.IsNullOrWhiteSpace(defaultTenantCode))
+        {
+            defaultTenantCode = "1011";
+        }
+
+        await Task.WhenAll(LoadReferenceDataAsync(), LoadConfigurationsAsync(), LoadSequencesAsync());
+        isLoading = false;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private HttpClient CreateInventoryClient()
+    {
+        var client = ClientFactory.CreateClient("InventoryApi");
+        client.DefaultRequestHeaders.Remove("tenantcode");
+        client.DefaultRequestHeaders.Add("tenantcode", defaultTenantCode);
+
+        var userCode = TenantState.UserCode > 0 ? TenantState.UserCode : 1;
+        client.DefaultRequestHeaders.Remove("usercode");
+        client.DefaultRequestHeaders.Add("usercode", userCode.ToString());
+        client.DefaultRequestHeaders.Remove("user_code");
+        client.DefaultRequestHeaders.Add("user_code", userCode.ToString());
+        return client;
+    }
+
+    private Task LoadReferenceDataAsync() =>
+        Task.WhenAll(LoadBranchesAsync(), LoadCountersAsync(), LoadWarehousesAsync());
+
+    private async Task LoadBranchesAsync()
+    {
+        try
+        {
+            var branchClient = ClientFactory.CreateClient("LabCareUrl");
+            branchClient.DefaultRequestHeaders.Remove("tenant_code");
+            branchClient.DefaultRequestHeaders.Add("tenant_code", defaultTenantCode);
+            if (!string.IsNullOrWhiteSpace(TenantState.AuthToken))
+            {
+                branchClient.DefaultRequestHeaders.Authorization =
+                    new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", TenantState.AuthToken);
+            }
+
+            var branchResponse = await branchClient.GetAsync("api/Branch/get");
+            if (!branchResponse.IsSuccessStatusCode)
+            {
+                throw new HttpRequestException($"Branch lookup failed with status {branchResponse.StatusCode}.");
+            }
+
+            var branchJson = await branchResponse.Content.ReadAsStringAsync();
+            branches.Clear();
+            branches.AddRange(DeserializeList<Booking.Models.BranchModel>(branchJson).Where(branch => !branch.deleted));
+        }
+        catch (Exception ex)
+        {
+            referenceDataError = $"Unable to load branch choices: {ex.Message}";
+            ToastService.ShowError(referenceDataError);
+        }
+    }
+
+    private async Task LoadCountersAsync()
+    {
+        try
+        {
+            counters.Clear();
+            counters.AddRange(await CounterService.GetCountersAsync());
+        }
+        catch (Exception ex)
+        {
+            referenceDataError = $"Unable to load counter choices: {ex.Message}";
+            ToastService.ShowError(referenceDataError);
+        }
+    }
+
+    private async Task LoadWarehousesAsync()
+    {
+        try
+        {
+            var response = await CreateInventoryClient().GetAsync("ItemMaster/getallwarehouse");
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new HttpRequestException($"Store lookup failed with status {response.StatusCode}.");
+            }
+
+            var json = await response.Content.ReadAsStringAsync();
+            warehouses.Clear();
+            warehouses.AddRange(DeserializeList<warehouse_master>(json).Where(warehouse => !warehouse.isdeleted));
+        }
+        catch (Exception ex)
+        {
+            referenceDataError = $"Unable to load store choices: {ex.Message}";
+            ToastService.ShowError(referenceDataError);
+        }
+    }
+
+    private async Task LoadConfigurationsAsync()
+    {
+        try
+        {
+            var response = await CreateInventoryClient().GetAsync("ItemMaster/getinvbillnoconfigs");
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new HttpRequestException($"Configuration lookup failed with status {response.StatusCode}.");
+            }
+
+            var json = await response.Content.ReadAsStringAsync();
+            configurations.Clear();
+            configurations.AddRange(DeserializeList<InvBillNoMaster>(json)
+                .Where(config => !config.deleted)
+                .OrderBy(config => config.bncode));
+        }
+        catch (Exception ex)
+        {
+            configurations.Clear();
+            ToastService.ShowError($"Failed to load pharmacy bill number configurations: {ex.Message}");
+        }
+    }
+
+    private async Task LoadSequencesAsync()
+    {
+        try
+        {
+            var response = await CreateInventoryClient().GetAsync("ItemMaster/getinvbillnosequences");
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new HttpRequestException($"Sequence lookup failed with status {response.StatusCode}.");
+            }
+
+            var json = await response.Content.ReadAsStringAsync();
+            allSequences.Clear();
+            allSequences.AddRange(DeserializeList<InvBillNoSequence>(json));
+        }
+        catch (Exception ex)
+        {
+            allSequences.Clear();
+            ToastService.ShowError($"Failed to load pharmacy bill number sequences: {ex.Message}");
+        }
+    }
+
+    private static List<T> DeserializeList<T>(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        var root = document.RootElement;
+        if (root.ValueKind == JsonValueKind.Array)
+        {
+            return JsonSerializer.Deserialize<List<T>>(root.GetRawText(), JsonOptions) ?? new();
+        }
+
+        if (root.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var property in root.EnumerateObject())
+            {
+                if (property.Value.ValueKind == JsonValueKind.Array &&
+                    (property.Name.Equals("data", StringComparison.OrdinalIgnoreCase) ||
+                     property.Name.Equals("items", StringComparison.OrdinalIgnoreCase) ||
+                     property.Name.Equals("result", StringComparison.OrdinalIgnoreCase) ||
+                     property.Name.Equals("rows", StringComparison.OrdinalIgnoreCase)))
+                {
+                    return JsonSerializer.Deserialize<List<T>>(property.Value.GetRawText(), JsonOptions) ?? new();
+                }
+            }
+        }
+
+        return new();
+    }
+
+    private void OpenCreateModal()
+    {
+        if (!canManage) return;
+        currentConfig = new InvBillNoMaster
+        {
+            name = "",
+            shortname = "",
+            prefix_format = "{PREFIX}/{ORDER}/{PERIOD}",
+            orderno = 1,
+            digits = 5,
+            bhcode = branches.FirstOrDefault()?.bh_code,
+            cntcode = null,
+            warehousecode = warehouses.FirstOrDefault()?.warehousecode,
+            allbranch = false,
+            allcounter = true,
+            allwarehouse = false,
+            isdefault = false,
+            restartfinancialyear = true,
+            restartcalendaryear = false,
+            restartmonthly = false,
+            restartdaily = false,
+            usercode = (int)(TenantState.UserCode > 0 ? TenantState.UserCode : 1)
+        };
+        isEditMode = false;
+        showConfigModal = true;
+    }
+
+    private void OpenEditModal(InvBillNoMaster config)
+    {
+        if (!canManage) return;
+        currentConfig = new InvBillNoMaster
+        {
+            bncode = config.bncode,
+            name = config.name,
+            shortname = config.shortname,
+            prefix_format = config.prefix_format,
+            orderno = config.orderno,
+            digits = config.digits,
+            bhcode = config.bhcode,
+            cntcode = config.cntcode,
+            warehousecode = config.warehousecode,
+            allbranch = config.allbranch,
+            allcounter = config.allcounter,
+            allwarehouse = config.allwarehouse,
+            isdefault = config.isdefault,
+            restartfinancialyear = config.restartfinancialyear,
+            restartcalendaryear = config.restartcalendaryear,
+            restartmonthly = config.restartmonthly,
+            restartdaily = config.restartdaily,
+            deleted = config.deleted,
+            tenantcode = config.tenantcode,
+            usercode = (int)(TenantState.UserCode > 0 ? TenantState.UserCode : 1),
+            entereddate = config.entereddate,
+            modifieddate = config.modifieddate
+        };
+        isEditMode = true;
+        showConfigModal = true;
+    }
+
+    private void CloseConfigModal() => showConfigModal = false;
+
+    private async Task SaveConfigurationAsync()
+    {
+        if (!canManage) return;
+        if (string.IsNullOrWhiteSpace(currentConfig.name) ||
+            string.IsNullOrWhiteSpace(currentConfig.shortname) ||
+            string.IsNullOrWhiteSpace(currentConfig.prefix_format))
+        {
+            ToastService.ShowError("Receipt name, short name, and prefix format are required.");
+            return;
+        }
+        if (currentConfig.orderno < 1 || currentConfig.digits < 1 || currentConfig.digits > 18)
+        {
+            ToastService.ShowError("Order number and digit count must be valid positive numbers.");
+            return;
+        }
+        if (currentConfig.allbranch != true && !currentConfig.bhcode.HasValue)
+        {
+            ToastService.ShowError("Select a branch or choose All Branches.");
+            return;
+        }
+        if (currentConfig.allcounter != true && !currentConfig.cntcode.HasValue)
+        {
+            ToastService.ShowError("Select a counter or choose All Counters.");
+            return;
+        }
+        if (currentConfig.allwarehouse != true && !currentConfig.warehousecode.HasValue)
+        {
+            ToastService.ShowError("Select a store or choose All Stores.");
+            return;
+        }
+
+        if (currentConfig.allbranch == true)
+        {
+            currentConfig.bhcode = null;
+            currentConfig.allcounter = true;
+            currentConfig.cntcode = null;
+        }
+        if (currentConfig.allcounter == true) currentConfig.cntcode = null;
+        if (currentConfig.allwarehouse == true) currentConfig.warehousecode = null;
+
+        var commonPayload = new
+        {
+            name = currentConfig.name.Trim(),
+            shortname = currentConfig.shortname.Trim(),
+            prefix_format = currentConfig.prefix_format.Trim(),
+            orderno = currentConfig.orderno,
+            digits = currentConfig.digits,
+            bhcode = currentConfig.bhcode,
+            cntcode = currentConfig.cntcode,
+            warehousecode = currentConfig.warehousecode,
+            allbranch = currentConfig.allbranch == true,
+            allcounter = currentConfig.allcounter == true,
+            allwarehouse = currentConfig.allwarehouse == true,
+            isdefault = currentConfig.isdefault == true,
+            restartfinancialyear = currentConfig.restartfinancialyear == true,
+            restartcalendaryear = currentConfig.restartcalendaryear == true,
+            restartmonthly = currentConfig.restartmonthly == true,
+            restartdaily = currentConfig.restartdaily == true
+        };
+
+        isSaving = true;
+        try
+        {
+            var client = CreateInventoryClient();
+            HttpResponseMessage response;
+            if (isEditMode)
+            {
+                var payload = new
+                {
+                    bncode = currentConfig.bncode,
+                    commonPayload.name,
+                    commonPayload.shortname,
+                    commonPayload.prefix_format,
+                    commonPayload.orderno,
+                    commonPayload.digits,
+                    commonPayload.bhcode,
+                    commonPayload.cntcode,
+                    commonPayload.warehousecode,
+                    commonPayload.allbranch,
+                    commonPayload.allcounter,
+                    commonPayload.allwarehouse,
+                    commonPayload.isdefault,
+                    commonPayload.restartfinancialyear,
+                    commonPayload.restartcalendaryear,
+                    commonPayload.restartmonthly,
+                    commonPayload.restartdaily
+                };
+                response = await client.PostAsJsonAsync("ItemMaster/updateinvbillnoconfig", payload);
+            }
+            else
+            {
+                var payload = new
+                {
+                    commonPayload.name,
+                    commonPayload.shortname,
+                    commonPayload.prefix_format,
+                    commonPayload.orderno,
+                    commonPayload.digits,
+                    commonPayload.bhcode,
+                    commonPayload.cntcode,
+                    commonPayload.warehousecode,
+                    commonPayload.allbranch,
+                    commonPayload.allcounter,
+                    commonPayload.allwarehouse,
+                    commonPayload.isdefault,
+                    commonPayload.restartfinancialyear,
+                    commonPayload.restartcalendaryear,
+                    commonPayload.restartmonthly,
+                    commonPayload.restartdaily,
+                    usercode = currentConfig.usercode
+                };
+                response = await client.PostAsJsonAsync("ItemMaster/createinvbillnoconfig", payload);
+            }
+
+            var result = await response.Content.ReadAsStringAsync();
+            if (!response.IsSuccessStatusCode)
+            {
+                ToastService.ShowError($"Failed to save configuration: {result}");
+                return;
+            }
+
+            ToastService.ShowSuccess(isEditMode ? "Configuration updated successfully." : "Configuration created successfully.");
+            CloseConfigModal();
+            await LoadConfigurationsAsync();
+        }
+        catch (Exception ex)
+        {
+            ToastService.ShowError($"Failed to save configuration: {ex.Message}");
+        }
+        finally
+        {
+            isSaving = false;
+        }
+    }
+
+    private async Task DeleteConfigurationAsync(InvBillNoMaster config)
+    {
+        if (!canManage) return;
+        if (!await JS.InvokeAsync<bool>("confirm", $"Delete bill number configuration '{config.name}'?"))
+        {
+            return;
+        }
+
+        try
+        {
+            var response = await CreateInventoryClient().GetAsync($"ItemMaster/deleteinvbillnoconfig?bncode={config.bncode}");
+            var result = await response.Content.ReadAsStringAsync();
+            if (!response.IsSuccessStatusCode)
+            {
+                ToastService.ShowError($"Failed to delete configuration: {result}");
+                return;
+            }
+
+            ToastService.ShowSuccess("Configuration deleted successfully.");
+            await LoadConfigurationsAsync();
+            await LoadSequencesAsync();
+        }
+        catch (Exception ex)
+        {
+            ToastService.ShowError($"Failed to delete configuration: {ex.Message}");
+        }
+    }
+
+    private async Task OpenSequencesAsync(InvBillNoMaster config)
+    {
+        selectedConfig = config;
+        showSequencesModal = true;
+        isLoadingSequences = true;
+        await LoadSequencesAsync();
+        selectedSequences = allSequences.Where(sequence => sequence.bncode == config.bncode).ToList();
+        sequenceOrdernos.Clear();
+        foreach (var sequence in selectedSequences)
+        {
+            sequenceOrdernos[sequence.seq_id] = sequence.orderno;
+        }
+        isLoadingSequences = false;
+    }
+
+    private void CloseSequencesModal()
+    {
+        showSequencesModal = false;
+        selectedConfig = null;
+        selectedSequences.Clear();
+    }
+
+    private int GetSequenceOrder(InvBillNoSequence sequence) =>
+        sequenceOrdernos.TryGetValue(sequence.seq_id, out var orderno) ? orderno : sequence.orderno;
+
+    private void SetSequenceOrder(InvBillNoSequence sequence, ChangeEventArgs args)
+    {
+        if (int.TryParse(args.Value?.ToString(), out var orderno))
+        {
+            sequenceOrdernos[sequence.seq_id] = orderno;
+        }
+    }
+
+    private async Task SetSequenceAsync(InvBillNoSequence sequence)
+    {
+        if (!canManage) return;
+        if (!sequenceOrdernos.TryGetValue(sequence.seq_id, out var orderno) || orderno < 1)
+        {
+            ToastService.ShowError("Enter a valid order number.");
+            return;
+        }
+
+        await RunSequenceActionAsync(async client =>
+        {
+            var response = await client.PostAsJsonAsync(
+                "ItemMaster/setinvbillnosequence",
+                new { seq_id = sequence.seq_id, orderno });
+            return response;
+        }, "Sequence number updated successfully.");
+    }
+
+    private async Task ResetSequenceAsync(InvBillNoSequence sequence)
+    {
+        if (!canManage) return;
+        if (!await JS.InvokeAsync<bool>("confirm", "Reset this sequence to its initial state?"))
+        {
+            return;
+        }
+
+        await RunSequenceActionAsync(
+            client => client.GetAsync($"ItemMaster/resetinvbillnosequence?seq_id={sequence.seq_id}"),
+            "Sequence reset successfully.");
+    }
+
+    private async Task DeleteSequenceAsync(InvBillNoSequence sequence)
+    {
+        if (!canManage) return;
+        if (!await JS.InvokeAsync<bool>("confirm", "Delete this sequence row?"))
+        {
+            return;
+        }
+
+        await RunSequenceActionAsync(
+            client => client.GetAsync($"ItemMaster/deleteinvbillnosequence?seq_id={sequence.seq_id}"),
+            "Sequence row deleted successfully.");
+    }
+
+    private async Task RunSequenceActionAsync(
+        Func<HttpClient, Task<HttpResponseMessage>> action,
+        string successMessage)
+    {
+        isSequenceActionInProgress = true;
+        try
+        {
+            var response = await action(CreateInventoryClient());
+            var result = await response.Content.ReadAsStringAsync();
+            if (!response.IsSuccessStatusCode)
+            {
+                ToastService.ShowError($"Sequence operation failed: {result}");
+                return;
+            }
+
+            ToastService.ShowSuccess(successMessage);
+            await LoadSequencesAsync();
+            if (selectedConfig != null)
+            {
+                selectedSequences = allSequences.Where(sequence => sequence.bncode == selectedConfig.bncode).ToList();
+                sequenceOrdernos.Clear();
+                foreach (var sequence in selectedSequences)
+                {
+                    sequenceOrdernos[sequence.seq_id] = sequence.orderno;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            ToastService.ShowError($"Sequence operation failed: {ex.Message}");
+        }
+        finally
+        {
+            isSequenceActionInProgress = false;
+        }
+    }
+
+    private IEnumerable<Medico_Backend.Model.CounterMasterModel> GetCountersForCurrentBranch() =>
+        counters.Where(counter => currentConfig.allbranch == true ||
+                                  !currentConfig.bhcode.HasValue ||
+                                  counter.bhcode == currentConfig.bhcode);
+
+    private string GetRestartLogic()
+    {
+        if (currentConfig.restartdaily == true) return "daily";
+        if (currentConfig.restartmonthly == true) return "monthly";
+        if (currentConfig.restartcalendaryear == true) return "calendaryear";
+        if (currentConfig.restartfinancialyear == true) return "financialyear";
+        return "none";
+    }
+
+    private void OnRestartLogicChanged(ChangeEventArgs args)
+    {
+        var value = args.Value?.ToString();
+        currentConfig.restartdaily = value == "daily";
+        currentConfig.restartmonthly = value == "monthly";
+        currentConfig.restartcalendaryear = value == "calendaryear";
+        currentConfig.restartfinancialyear = value == "financialyear";
+    }
+
+    private void OnAllBranchChanged(ChangeEventArgs args)
+    {
+        currentConfig.allbranch = ReadCheckbox(args);
+        if (currentConfig.allbranch == true)
+        {
+            currentConfig.bhcode = null;
+            currentConfig.allcounter = true;
+            currentConfig.cntcode = null;
+        }
+    }
+
+    private void OnAllCounterChanged(ChangeEventArgs args)
+    {
+        currentConfig.allcounter = ReadCheckbox(args);
+        if (currentConfig.allcounter == true) currentConfig.cntcode = null;
+    }
+
+    private void OnAllWarehouseChanged(ChangeEventArgs args)
+    {
+        currentConfig.allwarehouse = ReadCheckbox(args);
+        if (currentConfig.allwarehouse == true) currentConfig.warehousecode = null;
+    }
+
+    private void OnDefaultChanged(ChangeEventArgs args) => currentConfig.isdefault = ReadCheckbox(args);
+
+    private static bool ReadCheckbox(ChangeEventArgs args) =>
+        bool.TryParse(args.Value?.ToString(), out var value) && value;
+
+    private string GetRestartLabel(InvBillNoMaster config)
+    {
+        if (config.restartmonthly == true) return "Monthly";
+        if (config.restartdaily == true) return "Daily";
+        if (config.restartfinancialyear == true) return "Financial Year";
+        if (config.restartcalendaryear == true) return "Calendar Year";
+        return "Never";
+    }
+
+    private string GetScopeLabel(InvBillNoMaster config)
+    {
+        var branch = config.allbranch == true ? "All Branches" : GetBranchName(config.bhcode);
+        var counter = config.allcounter == true ? "All Counters" : GetCounterName(config.cntcode);
+        var warehouse = config.allwarehouse == true ? "All Stores" : GetWarehouseName(config.warehousecode);
+        return $"{branch} / {counter} / {warehouse}";
+    }
+
+    private int GetSequenceCount(InvBillNoMaster config) =>
+        allSequences.Count(sequence => sequence.bncode == config.bncode);
+
+    private string GetBranchName(int? branchCode) =>
+        branches.FirstOrDefault(branch => branch.bh_code == branchCode)?.name ?? (branchCode.HasValue ? $"Branch {branchCode}" : "-");
+
+    private string GetCounterName(int? counterCode) =>
+        counters.FirstOrDefault(counter => counter.cntcode == counterCode)?.name ?? (counterCode.HasValue ? $"Counter {counterCode}" : "-");
+
+    private string GetWarehouseName(long? warehouseCode) =>
+        warehouses.FirstOrDefault(warehouse => warehouse.warehousecode == warehouseCode)?.warehousename
+        ?? (warehouseCode.HasValue ? $"Store {warehouseCode}" : "-");
+}
