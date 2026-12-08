@@ -1477,10 +1477,8 @@
                                                            placeholder="Type to search item..."
                                                            autocomplete="off"
                                                            value="@GetItemInputValue(detail, index)"
-                                                           @oninput="@(e => OnItemTypeaheadInput(e, detail, index))"
                                                            @onfocus="@(() => OnItemSearchFocus(detail, index))"
-                                                           @onblur="OnSearchBlur"
-                                                           @onkeydown="@(e => HandleRowKeyDown(e, index, 0))" />
+                                                           @onblur="OnSearchBlur" />
                                                 </div>
 
                                                 @if (ActiveItemSearchRow == index)
@@ -7223,21 +7221,36 @@
     private List<ItemDropdownRow> _activeItemSearchResults = new();
     private CancellationTokenSource? _searchBlurCts;
     private Dictionary<sales_detail, string> ItemSearchTexts = new();
+    private Dictionary<sales_detail, string> _renderedItemInputTexts = new();
     private int? ActiveItemSearchRow = null;
     private int ActiveItemSearchIndex = 0;
 
     private string GetItemInputValue(sales_detail detail, int index)
     {
+        // Keep the rendered value stable while actively typing in this row so delayed SignalR
+        // re-renders never overwrite characters the user has already typed in the browser.
+        if (ActiveItemSearchRow == index && _renderedItemInputTexts.TryGetValue(detail, out var stableText))
+        {
+            return stableText;
+        }
+
+        string resolved;
         if (ItemSearchTexts.TryGetValue(detail, out var text))
         {
-            return text;
+            resolved = text;
         }
-        if (detail.itemcode > 0)
+        else if (detail.itemcode > 0)
         {
             var item = ItemList.FirstOrDefault(i => i.itemcode == detail.itemcode);
-            return item?.itemname ?? $"Unknown Item (Code: {detail.itemcode})";
+            resolved = item?.itemname ?? $"Unknown Item (Code: {detail.itemcode})";
         }
-        return "";
+        else
+        {
+            resolved = "";
+        }
+
+        _renderedItemInputTexts[detail] = resolved;
+        return resolved;
     }
 
     private void OnItemSearchFocus(sales_detail detail, int index)
@@ -7258,6 +7271,45 @@
         ActiveItemSearchIndex = 0;
 
         UpdateItemSearchResults(detail, typed);
+    }
+
+    [JSInvokable]
+    public void OnItemSearchInputFromJs(int rowIndex, string typed, bool isBlur = false)
+    {
+        if (CurrentRequest?.details == null || rowIndex < 0 || rowIndex >= CurrentRequest.details.Count)
+            return;
+
+        var detail = CurrentRequest.details[rowIndex];
+        ItemSearchTexts[detail] = typed ?? "";
+        if (isBlur)
+        {
+            return;
+        }
+
+        _searchBlurCts?.Cancel();
+        ActiveItemSearchRow = rowIndex;
+        ActiveItemSearchIndex = 0;
+        UpdateItemSearchResults(detail, typed ?? "");
+        StateHasChanged();
+    }
+
+    [JSInvokable]
+    public async Task HandleItemInputKeyDownFromJs(int rowIndex, string key, string currentValue)
+    {
+        if (CurrentRequest?.details == null || rowIndex < 0 || rowIndex >= CurrentRequest.details.Count)
+            return;
+
+        var detail = CurrentRequest.details[rowIndex];
+        if (key == "Enter" && !string.Equals(ItemSearchTexts.GetValueOrDefault(detail, ""), currentValue ?? "", StringComparison.Ordinal))
+        {
+            ItemSearchTexts[detail] = currentValue ?? "";
+            ActiveItemSearchRow = rowIndex;
+            ActiveItemSearchIndex = 0;
+            UpdateItemSearchResults(detail, currentValue ?? "");
+        }
+
+        await HandleRowKeyDown(new KeyboardEventArgs { Key = key }, rowIndex, 0);
+        StateHasChanged();
     }
 
     private void UpdateItemSearchResults(sales_detail detail, string searchText)
@@ -7400,6 +7452,7 @@
             await Task.Delay(50);
             try
             {
+                await JS.InvokeVoidAsync("pharmacyBilling.setInputValue", $"item-input-{rIdx}", item.itemname ?? "");
                 await JS.InvokeVoidAsync("focusElement", $"batch-{rIdx}");
             }
             catch { }
