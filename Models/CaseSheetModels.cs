@@ -164,6 +164,9 @@ namespace medico_backend.Model
         public int? days { get; set; }
         public string? frequency { get; set; }   // Daily / Weekly twice / Alternate days ...
         public string? duration { get; set; }
+        public string? category { get; set; }
+        public string? dosage { get; set; }
+        public string? time { get; set; }
         public decimal? qty { get; set; }
         public string? route { get; set; }   // ORAL / IV / IM / TOPICAL
 
@@ -392,6 +395,9 @@ namespace medico_backend.Model
         public int? days { get; set; }
         public string? frequency { get; set; }   // Daily / Weekly twice / Alternate days ...
         public string? duration { get; set; }
+        public string? category { get; set; }
+        public string? dosage { get; set; }
+        public string? time { get; set; }
         public decimal? qty { get; set; }
         public string? route { get; set; }
         public decimal? rate { get; set; }

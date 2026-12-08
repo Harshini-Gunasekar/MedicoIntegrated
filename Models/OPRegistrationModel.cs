@@ -76,6 +76,12 @@ namespace Booking.Models
             public string? mobile { get; set; }
 
             [Write(false)]
+            public string? gender { get; set; }
+
+            [Write(false)]
+            public int? ageyears { get; set; }
+
+            [Write(false)]
             [JsonConverter(typeof(FlexibleNullableBoolConverter))]
             public bool? isvip { get; set; }
 

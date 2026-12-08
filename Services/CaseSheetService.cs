@@ -115,40 +115,42 @@ namespace Booking.Services
         {
             try
             {
-                var queryParams = new List<string>();
-                if (ipId.HasValue && ipId.Value != Guid.Empty)
-                {
-                    queryParams.Add($"ip_id={ipId.Value}");
-                }
-                else if (opId.HasValue && opId.Value != Guid.Empty)
-                {
-                    queryParams.Add($"op_id={opId.Value}");
-                }
-
-                var queryString = queryParams.Count > 0 ? "?" + string.Join("&", queryParams) : "";
-                var url = $"api/CaseSheet/by-visit{queryString}";
-
-                var response = await _http.GetAsync(url);
-                if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
-                {
-                    return null;
-                }
-                response.EnsureSuccessStatusCode();
-
-                var options = new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true };
-                var vm = await response.Content.ReadFromJsonAsync<CaseSheetViewModel>(options);
-                if (vm != null)
-                {
-                    AdjustViewModelDatesToIst(vm);
-                    return vm;
-                }
-                return null;
+                return await GetCaseSheetByVisitStrictAsync(opId, ipId);
             }
             catch (Exception ex)
             {
                 Console.WriteLine($"Error getting case sheet by visit: {ex.Message}");
                 return null;
             }
+        }
+
+        public async Task<CaseSheetViewModel?> GetCaseSheetByVisitStrictAsync(Guid? opId = null, Guid? ipId = null)
+        {
+            var queryParams = new List<string>();
+            if (ipId.HasValue && ipId.Value != Guid.Empty)
+            {
+                queryParams.Add($"ip_id={ipId.Value}");
+            }
+            else if (opId.HasValue && opId.Value != Guid.Empty)
+            {
+                queryParams.Add($"op_id={opId.Value}");
+            }
+
+            var queryString = queryParams.Count > 0 ? "?" + string.Join("&", queryParams) : "";
+            var response = await _http.GetAsync($"api/CaseSheet/by-visit{queryString}");
+            if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+            {
+                return null;
+            }
+            response.EnsureSuccessStatusCode();
+
+            var options = new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true };
+            var vm = await response.Content.ReadFromJsonAsync<CaseSheetViewModel>(options);
+            if (vm != null)
+            {
+                AdjustViewModelDatesToIst(vm);
+            }
+            return vm;
         }
 
         public async Task<CaseSheetPrescriptionViewModel?> GetPrescriptionByVisitAsync(Guid? opId = null, Guid? ipId = null)
@@ -184,6 +186,43 @@ namespace Booking.Services
             catch (Exception ex)
             {
                 Console.WriteLine($"Error getting prescription by visit: {ex.Message}");
+                return null;
+            }
+        }
+
+        public async Task<CaseSheetInvestigationViewModel?> GetInvestigationByVisitAsync(Guid? opId = null, Guid? ipId = null)
+        {
+            try
+            {
+                var queryParams = new List<string>();
+                if (ipId.HasValue && ipId.Value != Guid.Empty)
+                {
+                    queryParams.Add($"ip_id={ipId.Value}");
+                }
+                else if (opId.HasValue && opId.Value != Guid.Empty)
+                {
+                    queryParams.Add($"op_id={opId.Value}");
+                }
+                else
+                {
+                    return null;
+                }
+
+                var url = $"api/CaseSheet/investigation?{string.Join("&", queryParams)}";
+                var response = await _http.GetAsync(url);
+                if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+                {
+                    return null;
+                }
+                response.EnsureSuccessStatusCode();
+
+                var result = await response.Content.ReadFromJsonAsync<CaseSheetInvestigationViewModel>();
+                AdjustInvestigationDatesToIst(result);
+                return result;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Error getting investigation by visit: {ex.Message}");
                 return null;
             }
         }
@@ -1283,16 +1322,23 @@ namespace Booking.Services
 
             if (vm.investigation != null)
             {
-                if (vm.investigation.inv_date.HasValue)
-                    vm.investigation.inv_date = ConvertToIst(vm.investigation.inv_date.Value);
+                AdjustInvestigationDatesToIst(vm.investigation);
+            }
+        }
 
-                if (vm.investigation.tests != null)
+        private void AdjustInvestigationDatesToIst(CaseSheetInvestigationViewModel? investigation)
+        {
+            if (investigation == null) return;
+
+            if (investigation.inv_date.HasValue)
+                investigation.inv_date = ConvertToIst(investigation.inv_date.Value);
+
+            if (investigation.tests != null)
+            {
+                foreach (var test in investigation.tests)
                 {
-                    foreach (var test in vm.investigation.tests)
-                    {
-                        if (test.result_date.HasValue)
-                            test.result_date = ConvertToIst(test.result_date.Value);
-                    }
+                    if (test.result_date.HasValue)
+                        test.result_date = ConvertToIst(test.result_date.Value);
                 }
             }
         }

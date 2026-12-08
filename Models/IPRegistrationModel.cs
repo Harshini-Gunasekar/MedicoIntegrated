@@ -87,6 +87,12 @@ namespace medico_backend.Model
             public string? mobile { get; set; }
 
             [Write(false)]
+            public string? gender { get; set; }
+
+            [Write(false)]
+            public int? ageyears { get; set; }
+
+            [Write(false)]
             public bool? isvip { get; set; }
 
             [Write(false)]

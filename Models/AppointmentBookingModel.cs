@@ -65,6 +65,12 @@ namespace Booking.Models
         public string? patient_name { get; set; }
         public string? mobile { get; set; }
 
+        [NotMapped]
+        public string? gender { get; set; }
+
+        [NotMapped]
+        public int? ageyears { get; set; }
+
         [JsonConverter(typeof(FlexibleNullableBoolConverter))]
         public bool? isvip { get; set; }
 
@@ -314,6 +320,9 @@ namespace Booking.Models
         public string? op_no { get; set; }
         public decimal custid { get; set; }
         public string? patient_name { get; set; }
+        public string? custcode { get; set; }
+        public string? gender { get; set; }
+        public int? ageyears { get; set; }
         public int dcode { get; set; }
 
         [JsonConverter(typeof(FlexibleDateOnlyConverter))]

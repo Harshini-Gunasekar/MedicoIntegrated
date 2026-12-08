@@ -1111,45 +1111,63 @@ namespace Booking.Services
         }
 
         public async Task<List<AdvanceRefundHistoryItem>> GetRefundHistoryAsync(
-            DateTime? fromDate = null, DateTime? toDate = null, string? search = null, string? tenantCode = null)
+            DateTime? fromDate = null, DateTime? toDate = null, string? search = null, string? tenantCode = null,
+            bool loadAllPages = false)
         {
-            // 1. Try Backend API
+            const int pageSize = 100;
+            var historyRows = new List<HmsAdvanceRefundHistoryRow>();
             try
             {
-                var reqObj = new
+                var totalPages = 1;
+                for (var page = 1; page <= totalPages; page++)
                 {
-                    search = search,
-                    fromdate = fromDate?.ToString("yyyy-MM-dd"),
-                    todate = toDate?.ToString("yyyy-MM-dd"),
-                    page = 1,
-                    pagesize = 100
-                };
-                var apiRes = await _http.PostAsJsonAsync("api/HmsDueCollection/advance/refund-history", reqObj);
-                if (apiRes.IsSuccessStatusCode)
-                {
-                    var rRes = await apiRes.Content.ReadFromJsonAsync<HmsAdvanceRefundBackendResponse>();
-                    if (rRes?.data != null && rRes.data.Count > 0)
+                    var reqObj = new
                     {
-                        return rRes.data.Select(x => new AdvanceRefundHistoryItem
-                        {
-                            receiptguid = x.receiptguid,
-                            receiptsnoprint = x.receipt_no ?? x.receiptguid,
-                            receiptdate = x.receiptdate,
-                            custid = x.custid,
-                            custcode = x.custcode,
-                            patient_name = x.patient_name,
-                            mobile = x.mobile_no,
-                            refund_amount = x.refund_amount,
-                            processed_by = x.enteredby_name,
-                            counter_name = x.counter_name,
-                            remarks = x.remarks
-                        }).ToList();
+                        search = search,
+                        fromdate = fromDate?.ToString("yyyy-MM-dd"),
+                        todate = toDate?.ToString("yyyy-MM-dd"),
+                        page = page,
+                        pagesize = pageSize
+                    };
+                    var apiRes = await _http.PostAsJsonAsync("api/HmsDueCollection/advance/refund-history", reqObj);
+                    if (!apiRes.IsSuccessStatusCode)
+                    {
+                        Console.WriteLine($"[GetRefundHistoryAsync] API returned {apiRes.StatusCode} for page {page}.");
+                        return new List<AdvanceRefundHistoryItem>();
                     }
+
+                    var response = await apiRes.Content.ReadFromJsonAsync<HmsAdvanceRefundBackendResponse>();
+                    if (response?.data == null || response.data.Count == 0)
+                        break;
+
+                    historyRows.AddRange(response.data);
+                    if (!loadAllPages || response.totalCount <= 0)
+                        break;
+
+                    var responsePageSize = response.pagesize > 0 ? response.pagesize : pageSize;
+                    totalPages = (int)Math.Ceiling((double)response.totalCount / responsePageSize);
                 }
             }
-            catch { }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[GetRefundHistoryAsync] API error: {ex.Message}");
+                return new List<AdvanceRefundHistoryItem>();
+            }
 
-            return new List<AdvanceRefundHistoryItem>();
+            return historyRows.Select(x => new AdvanceRefundHistoryItem
+            {
+                receiptguid = x.receiptguid,
+                receiptsnoprint = x.receipt_no ?? x.receiptguid,
+                receiptdate = x.receiptdate,
+                custid = x.custid,
+                custcode = x.custcode,
+                patient_name = x.patient_name,
+                mobile = x.mobile_no,
+                refund_amount = x.refund_amount,
+                processed_by = x.enteredby_name,
+                counter_name = x.counter_name,
+                remarks = x.remarks
+            }).ToList();
         }
 
         // ─────────────────────────────────────────────────────────────────────────

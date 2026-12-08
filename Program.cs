@@ -147,6 +147,7 @@ builder.Services.AddScoped<Booking.Services.OpChargeSlabService>();
 builder.Services.AddScoped<Booking.Services.DoctorAppointmentSlotTypeService>();
 builder.Services.AddScoped<Booking.Services.DoctorTypeMasterService>();
 builder.Services.AddScoped<Booking.Services.DoctorSpecialtyMasterService>();
+builder.Services.AddScoped<Booking.Services.OpCaseSheetMasterService>();
 builder.Services.AddScoped<Booking.Services.DoctorGroupMasterService>();
 builder.Services.AddScoped<Booking.Services.ReimbursementCompanyMasterService>();
 builder.Services.AddScoped<Booking.Services.ReportMethodService>();

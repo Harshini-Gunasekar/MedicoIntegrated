@@ -180,10 +180,23 @@ window.hospitalAudio = {
 // ── GLOBAL FORM ENTER KEY NAVIGATION ─────────────────────────────────────
 // Automatically moves focus to the next input field on Enter key press in forms & modals
 document.addEventListener('keydown', function (e) {
-    if (e.key !== 'Enter') return;
-
     const target = e.target;
     if (!target) return;
+
+    if (target.matches && target.matches('.diagnosis-first-field') &&
+        (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+        e.preventDefault();
+    }
+
+    if (target.closest && target.closest('.investigation-test-input')) {
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter') {
+            e.preventDefault();
+            e.stopPropagation();
+        }
+        return;
+    }
+
+    if (e.key !== 'Enter') return;
 
     const tagName = target.tagName ? target.tagName.toUpperCase() : '';
     if (tagName !== 'INPUT' && tagName !== 'SELECT' && tagName !== 'TEXTAREA') {
@@ -200,6 +213,18 @@ document.addEventListener('keydown', function (e) {
         return;
     }
 
+    if (target.matches && target.matches('.symptoms-last-field')) {
+        e.preventDefault();
+        e.stopPropagation();
+        const addSymptomButton = target.closest('.symptoms-row-layout')
+            ?.querySelector('.symptoms-add-button');
+        if (addSymptomButton) {
+            addSymptomButton.click();
+            window.focusCaseSheetTabFirstField('symptoms');
+        }
+        return;
+    }
+
     // Ignore if target is part of an autocomplete dropdown list item or search option
     if (target.classList.contains('master-search-item') || 
         target.classList.contains('search-dropdown-item') || 
@@ -208,12 +233,24 @@ document.addEventListener('keydown', function (e) {
         return;
     }
 
-    // Special handling for Prescription table row:
-    // If target is in the Instructions column (.col-instructions input) or last column of medicine row,
-    // pressing Enter automatically triggers "Add Medicine" to add the next row (S.No 2, 3...)!
-    if (target.closest('.col-instructions, td.col-instructions')) {
-        const addMedBtn = target.closest('.prescription-tab-form, .casesheet-modal, .structured-table-card')
-            ?.querySelector('.btn-add-medicine-dashed, button.btn-add-item');
+    // Prescription instructions advance to the next row's category, adding a row only at the end.
+    if (target.closest('.prescription-table td.col-instructions')) {
+        const row = target.closest('tr');
+        const rows = row?.parentElement
+            ? Array.from(row.parentElement.querySelectorAll('tr[data-prescription-sno]'))
+            : [];
+        const currentRowIndex = rows.indexOf(row);
+        const nextRow = currentRowIndex >= 0 ? rows[currentRowIndex + 1] : null;
+        const nextCategory = nextRow?.querySelector('td.col-category select:not([disabled])');
+        if (nextCategory && nextCategory.offsetWidth > 0 && nextCategory.offsetHeight > 0) {
+            e.preventDefault();
+            e.stopPropagation();
+            nextCategory.focus();
+            return;
+        }
+
+        const addMedBtn = target.closest('.prescription-table-card')
+            ?.querySelector('.prescription-table tbody .btn-add-medicine-dashed');
         if (addMedBtn && typeof addMedBtn.click === 'function') {
             e.preventDefault();
             e.stopPropagation();
@@ -249,8 +286,48 @@ document.addEventListener('keydown', function (e) {
                 }
                 return;
             } else {
-                // Reached the LAST field in the row -> Let Blazor's @onkeydown on the field handle the save.
-                // Do NOT trigger saveBtn.click() here to avoid duplicate concurrent save execution.
+                const rowConfig = row.hasAttribute('data-diagnosis-sno')
+                    ? {
+                        rowSelector: 'tr[data-diagnosis-sno]',
+                        firstFieldSelector: '.diagnosis-first-field',
+                        tableSelector: '.diagnosis-table'
+                    }
+                    : row.hasAttribute('data-investigation-sno')
+                        ? {
+                            rowSelector: 'tr[data-investigation-sno]',
+                            firstFieldSelector: '.investigation-test-input',
+                            tableSelector: '.investigation-table'
+                        }
+                        : null;
+
+                if (rowConfig) {
+                    const rows = Array.from(row.parentElement.querySelectorAll(rowConfig.rowSelector));
+                    const rowIndex = rows.indexOf(row);
+                    const nextRow = rowIndex >= 0
+                        ? rows.slice(rowIndex + 1).find(candidate => candidate.querySelector(rowConfig.firstFieldSelector))
+                        : null;
+                    const nextField = nextRow?.querySelector(rowConfig.firstFieldSelector);
+                    if (nextField && nextField.offsetWidth > 0 && nextField.offsetHeight > 0) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        nextField.focus();
+                        if (nextField.tagName === 'INPUT' && typeof nextField.select === 'function') {
+                            nextField.select();
+                        }
+                        return;
+                    }
+
+                    const addRowButton = row.closest(rowConfig.tableSelector)
+                        ?.querySelector('tbody .btn-add-medicine-dashed');
+                    if (addRowButton) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        addRowButton.click();
+                        return;
+                    }
+                }
+
+                // Leave unrelated rows' existing Enter handling unchanged.
                 return;
             }
         }
@@ -305,19 +382,61 @@ window.focusFirstModalInput = function (containerSelector) {
     }, 150);
 };
 
-window.focusLastPrescriptionDrugInput = function (containerSelector) {
+window.focusCaseSheetTabFirstField = function (tabName) {
+    const selectors = {
+        symptoms: '.symptoms-tab-form .symptoms-first-field',
+        diagnosis: '.diagnosis-table tbody tr[data-diagnosis-sno] .diagnosis-first-field',
+        investigation: '.investigation-table tbody tr[data-investigation-sno] .investigation-test-input',
+        prescription: '.prescription-table tbody tr[data-prescription-sno] td.col-category select:not([disabled])'
+    };
+    const selector = selectors[String(tabName || '').toLowerCase()];
+    if (!selector) return;
+
+    let attempts = 0;
+    const focusField = function () {
+        const field = document.querySelector(selector);
+        if (field && field.offsetWidth > 0 && field.offsetHeight > 0) {
+            field.focus();
+            if (field.tagName === 'INPUT' && typeof field.select === 'function') {
+                field.select();
+            }
+            return;
+        }
+        if (attempts++ < 20) {
+            window.requestAnimationFrame(focusField);
+        }
+    };
+
+    window.requestAnimationFrame(focusField);
+};
+
+window.focusLastPrescriptionCategoryInput = function (containerSelector) {
     setTimeout(function () {
         const container = document.querySelector(containerSelector || '.prescription-tab-form, .casesheet-modal');
         if (!container) return;
-        const drugInputs = Array.from(container.querySelectorAll('.col-drug input.form-control-input, td.col-drug input, input[placeholder*="Paracetamol"]'));
-        if (drugInputs.length > 0) {
-            const lastInput = drugInputs[drugInputs.length - 1];
-            lastInput.focus();
-            if (typeof lastInput.select === 'function') {
-                try { lastInput.select(); } catch (ex) { }
-            }
+        const categoryFields = Array.from(container.querySelectorAll('.prescription-table tbody td.col-category select:not([disabled])'));
+        if (categoryFields.length > 0) {
+            categoryFields[categoryFields.length - 1].focus();
         }
     }, 150);
+};
+
+window.focusFirstPrescriptionCategoryInput = function () {
+    let attempts = 0;
+    const focusCategory = function () {
+        const category = document.querySelector(
+            '.prescription-table tbody tr[data-prescription-sno] td.col-category select:not([disabled])');
+        if (category) {
+            category.focus();
+            return;
+        }
+
+        if (attempts++ < 20) {
+            window.requestAnimationFrame(focusCategory);
+        }
+    };
+
+    window.requestAnimationFrame(focusCategory);
 };
 
 window.focusLastDiagnosisInput = function (containerSelector) {
@@ -345,6 +464,20 @@ window.focusLastInvestigationTestInput = function (containerSelector) {
             lastInput.focus();
             if (typeof lastInput.select === 'function') {
                 try { lastInput.select(); } catch (ex) { }
+            }
+        }
+    }, 150);
+};
+
+window.focusInvestigationTestInput = function (sno) {
+    setTimeout(function () {
+        const row = Array.from(document.querySelectorAll('.investigation-table tbody tr[data-investigation-sno]'))
+            .find(element => element.dataset.investigationSno === String(sno));
+        const testInput = row?.querySelector('td.col-inv-name input.investigation-test-input');
+        if (testInput) {
+            testInput.focus();
+            if (typeof testInput.select === 'function') {
+                testInput.select();
             }
         }
     }, 150);
