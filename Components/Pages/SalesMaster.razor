@@ -1479,6 +1479,14 @@
                                                            value="@GetItemInputValue(detail, index)"
                                                            @onfocus="@(() => OnItemSearchFocus(detail, index))"
                                                            @onblur="OnSearchBlur" />
+                                                    @if (detail.itemcode > 0)
+                                                    {
+                                                        var selectedItem = ItemList.FirstOrDefault(i => i.itemcode == detail.itemcode);
+                                                        if (selectedItem != null)
+                                                        {
+                                                            <span style="align-self: flex-start; margin-left: 6px; padding: 1px 6px; border: 1px solid #bae6fd; border-radius: 4px; background: #e0f2fe; color: #0369a1; font-size: 0.68rem; font-weight: 700; line-height: 1.3;">HSN: @(selectedItem.hsnCode > 0 ? selectedItem.hsnCode.ToString() : "-")</span>
+                                                        }
+                                                    }
                                                 </div>
 
                                                 @if (ActiveItemSearchRow == index)
@@ -2916,6 +2924,71 @@
         return $"NAME_{cleanPat}_{cleanDrugNorm}_{datePart}";
     }
 
+    private OPRegistrationModel.OpRegistrationModel? GetSelectedDuplicateOpRegistration(long custId, string? patientId)
+    {
+        var activeSalesType = CurrentRequest?.master?.salestype ?? _selectedSalesType;
+        if (!string.Equals(activeSalesType, "OP Sales", StringComparison.OrdinalIgnoreCase) ||
+            string.IsNullOrWhiteSpace(patientId))
+        {
+            return null;
+        }
+
+        var selectedOpNo = patientId.Trim();
+        var selectedOp = OpRegistrationList.FirstOrDefault(op =>
+            !op.isdeleted &&
+            (custId <= 0 || op.custid == custId) &&
+            string.Equals(op.op_no?.Trim(), selectedOpNo, StringComparison.OrdinalIgnoreCase));
+        if (selectedOp == null || string.IsNullOrWhiteSpace(selectedOp.patient_name))
+        {
+            return null;
+        }
+
+        var selectedName = selectedOp.patient_name.Split('(')[0].Trim();
+        var hasSameDayNameCollision = OpRegistrationList.Any(op =>
+            !op.isdeleted &&
+            op.op_id != selectedOp.op_id &&
+            op.visit_date == selectedOp.visit_date &&
+            !string.IsNullOrWhiteSpace(op.patient_name) &&
+            string.Equals(op.patient_name.Split('(')[0].Trim(), selectedName, StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(op.op_no?.Trim(), selectedOp.op_no?.Trim(), StringComparison.OrdinalIgnoreCase));
+
+        return hasSameDayNameCollision ? selectedOp : null;
+    }
+
+    private bool IsPatientItemCancelled(long custId, string? patientId, string? patientName, string cleanDrugNorm)
+    {
+        var selectedDuplicateOp = GetSelectedDuplicateOpRegistration(custId, patientId);
+        if (selectedDuplicateOp != null)
+        {
+            return CancelledItemKeys.Contains(
+                $"PID_{selectedDuplicateOp.op_no.Trim().ToUpperInvariant()}_{cleanDrugNorm}");
+        }
+
+        if (custId > 0 &&
+            (CancelledItemKeys.Contains($"{custId}_{cleanDrugNorm}") ||
+             CancelledItemKeys.Contains($"CUST_{custId}_{cleanDrugNorm}")))
+        {
+            return true;
+        }
+        if (!string.IsNullOrWhiteSpace(patientId) &&
+            CancelledItemKeys.Contains($"PID_{patientId.Trim().ToUpperInvariant()}_{cleanDrugNorm}"))
+        {
+            return true;
+        }
+        if (!string.IsNullOrWhiteSpace(patientName))
+        {
+            var cleanPat = System.Text.RegularExpressions.Regex.Replace(
+                patientName.Split('(')[0].Trim().ToUpperInvariant(), @"[^A-Z0-9]", "");
+            if (!string.IsNullOrWhiteSpace(cleanPat) &&
+                CancelledItemKeys.Contains($"NAME_{cleanPat}_{cleanDrugNorm}"))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private void SyncBilledCacheFromSavedSales()
     {
         if (AllSavedSalesRequests == null || !AllSavedSalesRequests.Any()) return;
@@ -3007,6 +3080,7 @@
         if (prDetId.HasValue && prDetId.Value != Guid.Empty && BilledPrDetIds.Contains(prDetId.Value)) return true;
 
         bool hasSpecificId = (queueId.HasValue && queueId.Value != Guid.Empty) || (prDetId.HasValue && prDetId.Value != Guid.Empty);
+        var selectedDuplicateOp = GetSelectedDuplicateOpRegistration(custId, patientId);
 
         var cleanDrugNorm = !string.IsNullOrWhiteSpace(drugName) ? System.Text.RegularExpressions.Regex.Replace(drugName.Trim().ToUpperInvariant(), @"[^A-Z0-9]", "") : "";
 
@@ -3019,7 +3093,9 @@
                     (!string.IsNullOrWhiteSpace(patientId) && string.Equals(s.master.patientid?.Trim(), patientId.Trim(), StringComparison.OrdinalIgnoreCase)) ||
                     (!string.IsNullOrWhiteSpace(patientName) && string.Equals(s.master.patientname?.Trim(), patientName.Trim(), StringComparison.OrdinalIgnoreCase)) ||
                     (!string.IsNullOrWhiteSpace(patientName) && string.Equals(s.master.customername?.Trim(), patientName.Trim(), StringComparison.OrdinalIgnoreCase))
-                )
+                ) &&
+                (selectedDuplicateOp == null ||
+                 string.Equals(s.master.patientid?.Trim(), selectedDuplicateOp.op_no?.Trim(), StringComparison.OrdinalIgnoreCase))
             ).ToList();
 
             foreach (var sale in patSales)
@@ -3109,27 +3185,13 @@
         if (!hasSpecificId && !string.IsNullOrWhiteSpace(drugName))
         {
             var cleanDrugNorm = System.Text.RegularExpressions.Regex.Replace(drugName.Trim().ToUpperInvariant(), @"[^A-Z0-9]", "");
-            if (!string.IsNullOrWhiteSpace(cleanDrugNorm))
-            {
-                if (custId > 0 && (CancelledItemKeys.Contains($"{custId}_{cleanDrugNorm}") || CancelledItemKeys.Contains($"CUST_{custId}_{cleanDrugNorm}")))
-                {
-                    return true;
-                }
-                var pId = CurrentRequest?.master?.patientid ?? PatientIdSearchText;
-                if (!string.IsNullOrWhiteSpace(pId) && CancelledItemKeys.Contains($"PID_{pId.Trim().ToUpperInvariant()}_{cleanDrugNorm}"))
-                {
-                    return true;
-                }
-                var pName = CurrentRequest?.master?.patientname ?? PatientNameSearchText;
-                if (!string.IsNullOrWhiteSpace(pName))
-                {
-                    var cleanPat = System.Text.RegularExpressions.Regex.Replace(pName.Split('(')[0].Trim().ToUpperInvariant(), @"[^A-Z0-9]", "");
-                    if (!string.IsNullOrWhiteSpace(cleanPat) && CancelledItemKeys.Contains($"NAME_{cleanPat}_{cleanDrugNorm}"))
-                    {
-                        return true;
-                    }
-                }
-            }
+            if (!string.IsNullOrWhiteSpace(cleanDrugNorm) &&
+                IsPatientItemCancelled(
+                    custId,
+                    CurrentRequest?.master?.patientid ?? PatientIdSearchText,
+                    CurrentRequest?.master?.patientname ?? PatientNameSearchText,
+                    cleanDrugNorm))
+                return true;
         }
 
         if (IsItemBilledForPatient(custId, CurrentRequest?.master?.patientid ?? PatientIdSearchText, CurrentRequest?.master?.patientname ?? PatientNameSearchText, itemCode, drugName, r.queue_id, r.pr_det_id, r.created_at, batchNo))
@@ -3150,27 +3212,13 @@
         if (!string.IsNullOrWhiteSpace(item.drug_name))
         {
             var cleanDrugNorm = System.Text.RegularExpressions.Regex.Replace(item.drug_name.Trim().ToUpperInvariant(), @"[^A-Z0-9]", "");
-            if (!string.IsNullOrWhiteSpace(cleanDrugNorm))
-            {
-                if (custId > 0 && (CancelledItemKeys.Contains($"{custId}_{cleanDrugNorm}") || CancelledItemKeys.Contains($"CUST_{custId}_{cleanDrugNorm}")))
-                {
-                    return true;
-                }
-                var pId = CurrentRequest?.master?.patientid ?? PatientIdSearchText;
-                if (!string.IsNullOrWhiteSpace(pId) && CancelledItemKeys.Contains($"PID_{pId.Trim().ToUpperInvariant()}_{cleanDrugNorm}"))
-                {
-                    return true;
-                }
-                var pName = CurrentRequest?.master?.patientname ?? PatientNameSearchText;
-                if (!string.IsNullOrWhiteSpace(pName))
-                {
-                    var cleanPat = System.Text.RegularExpressions.Regex.Replace(pName.Split('(')[0].Trim().ToUpperInvariant(), @"[^A-Z0-9]", "");
-                    if (!string.IsNullOrWhiteSpace(cleanPat) && CancelledItemKeys.Contains($"NAME_{cleanPat}_{cleanDrugNorm}"))
-                    {
-                        return true;
-                    }
-                }
-            }
+            if (!string.IsNullOrWhiteSpace(cleanDrugNorm) &&
+                IsPatientItemCancelled(
+                    custId,
+                    CurrentRequest?.master?.patientid ?? PatientIdSearchText,
+                    CurrentRequest?.master?.patientname ?? PatientNameSearchText,
+                    cleanDrugNorm))
+                return true;
         }
 
         long itemCode = item.drug_code.HasValue ? (long)item.drug_code.Value : 0;
@@ -3500,12 +3548,13 @@
     {
         try
         {
-            await _sessionStorage.SetAsync(SessionBilledQueueIdsKey, BilledQueueIds.Select(g => g.ToString()).ToList());
-            await _sessionStorage.SetAsync(SessionBilledPrDetIdsKey, BilledPrDetIds.Select(g => g.ToString()).ToList());
-            await _sessionStorage.SetAsync(SessionBilledPatientItemKeysKey, BilledPatientItemKeys.ToList());
-            await _sessionStorage.SetAsync(SessionCancelledQueueIdsKey, CancelledQueueIds.Select(g => g.ToString()).ToList());
-            await _sessionStorage.SetAsync(SessionCancelledPrDetIdsKey, CancelledPrDetIds.Select(g => g.ToString()).ToList());
-            await _sessionStorage.SetAsync(SessionCancelledItemKeysKey, CancelledItemKeys.ToList());
+            await Task.WhenAll(
+                _sessionStorage.SetAsync(SessionBilledQueueIdsKey, BilledQueueIds.Select(g => g.ToString()).ToList()).AsTask(),
+                _sessionStorage.SetAsync(SessionBilledPrDetIdsKey, BilledPrDetIds.Select(g => g.ToString()).ToList()).AsTask(),
+                _sessionStorage.SetAsync(SessionBilledPatientItemKeysKey, BilledPatientItemKeys.ToList()).AsTask(),
+                _sessionStorage.SetAsync(SessionCancelledQueueIdsKey, CancelledQueueIds.Select(g => g.ToString()).ToList()).AsTask(),
+                _sessionStorage.SetAsync(SessionCancelledPrDetIdsKey, CancelledPrDetIds.Select(g => g.ToString()).ToList()).AsTask(),
+                _sessionStorage.SetAsync(SessionCancelledItemKeysKey, CancelledItemKeys.ToList()).AsTask());
         }
         catch (Exception ex)
         {
@@ -5596,8 +5645,14 @@
         var pId = !string.IsNullOrWhiteSpace(PatientIdSearchText) ? PatientIdSearchText : CurrentRequest?.master?.patientid;
         var cleanName = !string.IsNullOrWhiteSpace(pName) ? pName.Split('(')[0].Trim() : "";
 
+        var selectedDuplicateOp = GetSelectedDuplicateOpRegistration(0, pId);
+        if (selectedDuplicateOp != null && selectedDuplicateOp.custid > 0)
+        {
+            targetId = (long)selectedDuplicateOp.custid;
+        }
+
         // 1. If we have customercode, verify it matches the current patient name/ID before using it
-        if (CurrentRequest?.master?.customercode.HasValue == true && CurrentRequest.master.customercode.Value > 0)
+        if (!targetId.HasValue && CurrentRequest?.master?.customercode.HasValue == true && CurrentRequest.master.customercode.Value > 0)
         {
             var cc = CurrentRequest.master.customercode.Value;
             bool matches = false;
@@ -5703,6 +5758,9 @@
         {
             loadingPendingPrescriptions = true;
             PendingPrescriptions.Clear();
+            var selectedDuplicateOp = GetSelectedDuplicateOpRegistration(
+                custId,
+                CurrentRequest?.master?.patientid ?? PatientIdSearchText);
 
             await HydratePatientSavedSalesAsync(custId, CurrentRequest?.master?.patientid ?? PatientIdSearchText, CurrentRequest?.master?.patientname ?? PatientNameSearchText);
 
@@ -5751,10 +5809,14 @@
                 Console.WriteLine("Pharmacy queue default tenant request exception: " + ex.Message);
             }
 
+            var patientRows = selectedDuplicateOp == null
+                ? rows
+                : rows?.Where(r => r.op_id == selectedDuplicateOp.op_id).ToList();
+
             // Register any queue rows explicitly marked BILLED or CANCELLED/DISCARD
-            if (rows != null && rows.Any())
+            if (patientRows != null && patientRows.Any())
             {
-                foreach (var r in rows)
+                foreach (var r in patientRows)
                 {
                     if (r.billed_status || (r.salescode.HasValue && r.salescode.Value > 0) || !string.IsNullOrWhiteSpace(r.billno) ||
                         string.Equals(r.status, "BILLED", StringComparison.OrdinalIgnoreCase) ||
@@ -5774,18 +5836,26 @@
                             var cleanNorm = System.Text.RegularExpressions.Regex.Replace(drug.Trim().ToUpperInvariant(), @"[^A-Z0-9]", "");
                             if (!string.IsNullOrWhiteSpace(cleanNorm))
                             {
-                                if (custId > 0)
+                                if (selectedDuplicateOp != null)
                                 {
-                                    CancelledItemKeys.Add($"{custId}_{cleanNorm}");
-                                    CancelledItemKeys.Add($"CUST_{custId}_{cleanNorm}");
+                                    CancelledItemKeys.Add(
+                                        $"PID_{selectedDuplicateOp.op_no.Trim().ToUpperInvariant()}_{cleanNorm}");
                                 }
-                                var pId = CurrentRequest?.master?.patientid ?? PatientIdSearchText;
-                                if (!string.IsNullOrWhiteSpace(pId)) CancelledItemKeys.Add($"PID_{pId.Trim().ToUpperInvariant()}_{cleanNorm}");
-                                var pName = CurrentRequest?.master?.patientname ?? PatientNameSearchText;
-                                if (!string.IsNullOrWhiteSpace(pName))
+                                else
                                 {
-                                    var cleanPat = System.Text.RegularExpressions.Regex.Replace(pName.Split('(')[0].Trim().ToUpperInvariant(), @"[^A-Z0-9]", "");
-                                    if (!string.IsNullOrWhiteSpace(cleanPat)) CancelledItemKeys.Add($"NAME_{cleanPat}_{cleanNorm}");
+                                    if (custId > 0)
+                                    {
+                                        CancelledItemKeys.Add($"{custId}_{cleanNorm}");
+                                        CancelledItemKeys.Add($"CUST_{custId}_{cleanNorm}");
+                                    }
+                                    var pId = CurrentRequest?.master?.patientid ?? PatientIdSearchText;
+                                    if (!string.IsNullOrWhiteSpace(pId)) CancelledItemKeys.Add($"PID_{pId.Trim().ToUpperInvariant()}_{cleanNorm}");
+                                    var pName = CurrentRequest?.master?.patientname ?? PatientNameSearchText;
+                                    if (!string.IsNullOrWhiteSpace(pName))
+                                    {
+                                        var cleanPat = System.Text.RegularExpressions.Regex.Replace(pName.Split('(')[0].Trim().ToUpperInvariant(), @"[^A-Z0-9]", "");
+                                        if (!string.IsNullOrWhiteSpace(cleanPat)) CancelledItemKeys.Add($"NAME_{cleanPat}_{cleanNorm}");
+                                    }
                                 }
                             }
                         }
@@ -5795,7 +5865,7 @@
 
             // Keep only records belonging to the selected patient. This protects the
             // patient-specific view if the API returns unfiltered tenant rows.
-            var validRows = rows?
+            var validRows = patientRows?
                 .Where(r => r.custid == custId && !IsQueueRowBilledOrDispensed(r, custId))
                 .Where(r =>
                 {
@@ -5974,8 +6044,14 @@
                 var history = await CaseSheetService.GetPatientHistoryAsync((decimal)custId, 1, 20);
                 if (history != null && history.Any())
                 {
+                    var relevantHistory = selectedDuplicateOp == null
+                        ? history
+                        : history.Where(h =>
+                            Guid.TryParse(h.op_id, out var historyOpId) &&
+                            historyOpId == selectedDuplicateOp.op_id).ToList();
+
                     // Locate the latest visit with unbilled prescription items (checking both prescription_list and prescription)
-                    var latestWithPrescription = history
+                    var latestWithPrescription = relevantHistory
                         .Where(h => (h.prescription_list != null && h.prescription_list.Any(p => p.items != null && p.items.Any(i => !string.IsNullOrWhiteSpace(i.drug_name) && !IsCaseSheetItemBilled(i, custId, h.visit_date))))
                                  || (h.prescription != null && h.prescription.items != null && h.prescription.items.Any(i => !string.IsNullOrWhiteSpace(i.drug_name) && !IsCaseSheetItemBilled(i, custId, h.visit_date))))
                         .OrderByDescending(h => h.visit_date ?? DateTime.MinValue)
@@ -9848,14 +9924,16 @@
     }
 
     private string? LoadErrorMessage = null;
+    private static readonly SemaphoreSlim SalesListLoadSemaphore = new(1, 1);
 
     private async Task LoadSales()
     {
+        await SalesListLoadSemaphore.WaitAsync();
         IsLoading = true;
         LoadErrorMessage = null;
-        StateHasChanged();
 
         try {
+            StateHasChanged();
             var client = CreateClient();
             HttpResponseMessage response;
             try {
@@ -9896,6 +9974,7 @@
             SalesList = new();
         } finally {
             IsLoading = false;
+            SalesListLoadSemaphore.Release();
             StateHasChanged();
         }
     }
@@ -11276,8 +11355,11 @@
 
         if (!IsEdit)
         {
-            bool isShiftOpen = await CheckCounterShiftOpenAsync(showPrompt: true);
-            if (!isShiftOpen)
+            bool hasCachedOpenShift = activeShiftInfo != null &&
+                activeShiftInfo.todate == null &&
+                activeShiftInfo.cntcode == (int)SelectedCntCode &&
+                (SelectedBhCode == 0 || activeShiftInfo.bhcode == null || activeShiftInfo.bhcode == 0 || activeShiftInfo.bhcode == SelectedBhCode);
+            if (!hasCachedOpenShift && !await CheckCounterShiftOpenAsync(showPrompt: true))
             {
                 return;
             }
@@ -12072,11 +12154,16 @@
                 if (!isInnerSuccess)
                 {
                     var msg = string.IsNullOrEmpty(innerErrorMessage) ? "Backend operation returned unsuccessful status." : innerErrorMessage;
+                    if (msg.Contains("shift session is not open", StringComparison.OrdinalIgnoreCase) &&
+                        !await CheckCounterShiftOpenAsync(showPrompt: true))
+                    {
+                        return;
+                    }
                     Console.WriteLine($"[SalesMaster] API returned 200 OK but inner payload indicates failure: {msg}");
                     ShowFormattedBackendMessage(msg);
                     return;
                 }
-                else if (!await VerifySalesSavedAsync(client, responseBody, priorSalesCodes))
+                else if (IsEdit && !await VerifySalesSavedAsync(client, responseBody, priorSalesCodes))
                 {
                     Console.WriteLine("[SalesMaster] Save API returned success, but the bill could not be verified as persisted.");
                     ToastService.ShowError("Bill was not saved. Please check stock and try again.");
@@ -12275,10 +12362,9 @@
                     }
                 }
                 _ = LoadStocks();
-                await LoadSales();
 
                 // Ensure the saved sales details are captured for printing
-                if (string.IsNullOrWhiteSpace(CurrentRequest.master.billno) && SalesList != null && SalesList.Any())
+                if (CurrentRequest.master.salescode > 0 && string.IsNullOrWhiteSpace(CurrentRequest.master.billno) && SalesList != null && SalesList.Any())
                 {
                     var latest = SalesList.FirstOrDefault(s =>
                         (CurrentRequest.master.salescode > 0 && s.salescode == CurrentRequest.master.salescode) ||
@@ -12325,7 +12411,16 @@
                 if (hasPrintBillRight && savedMaster != null && (!string.IsNullOrWhiteSpace(savedMaster.billno) || savedMaster.salescode > 0))
                 {
                     _openNextBillAfterPrint = true;
-                    await PreviewPharmacyBillReport(savedMaster);
+                    _ = LoadSales();
+                    _ = PreviewPharmacyBillReport(savedMaster);
+                }
+                else if (hasPrintBillRight && !IsEdit)
+                {
+                    _ = ResolveSavedSaleAndPreviewAsync(savedMaster, priorSalesCodes);
+                }
+                else
+                {
+                    _ = LoadSales();
                 }
             }
             else
@@ -12345,6 +12440,69 @@
             IsSaving = false;
             StateHasChanged();
         }
+    }
+
+    private async Task ResolveSavedSaleAndPreviewAsync(sales_master savedMaster, HashSet<long> priorSalesCodes)
+    {
+        sales_master? matchedSale = null;
+        var expectedPatientId = savedMaster.patientid?.Trim();
+        var expectedPatientName = savedMaster.patientname?.Trim();
+        var cleanExpectedName = !string.IsNullOrWhiteSpace(expectedPatientName)
+            ? expectedPatientName.Split('(')[0].Trim()
+            : "";
+        var expectedBillDate = savedMaster.billdate.Date;
+
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            if (attempt > 0)
+            {
+                await Task.Delay(300);
+            }
+
+            await LoadSales();
+            matchedSale = SalesList
+                .Where(s =>
+                {
+                    var sameBillDate = s.billdate.Date == expectedBillDate ||
+                        (s.createddate != default && s.createddate.Date == expectedBillDate);
+                    var sameCustomer = savedMaster.customercode.HasValue &&
+                        savedMaster.customercode.Value > 0 &&
+                        s.customercode == savedMaster.customercode.Value;
+                    var samePatientId = !string.IsNullOrWhiteSpace(expectedPatientId) &&
+                        (string.Equals(s.patientid?.Trim(), expectedPatientId, StringComparison.OrdinalIgnoreCase) ||
+                         (savedMaster.customercode.HasValue &&
+                          s.patientid?.Trim() == savedMaster.customercode.Value.ToString()));
+                    var samePatientName = !string.IsNullOrWhiteSpace(cleanExpectedName) &&
+                        ((!string.IsNullOrWhiteSpace(s.patientname) &&
+                          (string.Equals(s.patientname.Trim(), cleanExpectedName, StringComparison.OrdinalIgnoreCase) ||
+                           s.patientname.StartsWith(cleanExpectedName, StringComparison.OrdinalIgnoreCase))) ||
+                         (!string.IsNullOrWhiteSpace(s.customername) &&
+                          (string.Equals(s.customername.Trim(), cleanExpectedName, StringComparison.OrdinalIgnoreCase) ||
+                           s.customername.StartsWith(cleanExpectedName, StringComparison.OrdinalIgnoreCase))));
+
+                    return !priorSalesCodes.Contains(s.salescode) &&
+                        sameBillDate &&
+                        (sameCustomer || samePatientId || samePatientName);
+                })
+                .OrderByDescending(s => s.salescode)
+                .FirstOrDefault();
+
+            if (matchedSale != null)
+            {
+                break;
+            }
+        }
+
+        if (matchedSale == null)
+        {
+            Console.WriteLine("[SalesMaster] Bill was saved, but its report preview could not be located.");
+            ToastService.ShowWarning("Bill saved, but the report preview could not be loaded. Please open the bill report from the sales list.");
+            return;
+        }
+
+        lastSavedSalesMaster = matchedSale;
+        _openNextBillAfterPrint = true;
+        await PreviewPharmacyBillReport(matchedSale);
     }
 
     private string ExtractErrorMessage(int statusCode, string statusReason, string body)

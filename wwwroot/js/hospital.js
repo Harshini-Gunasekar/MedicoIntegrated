@@ -203,6 +203,13 @@ document.addEventListener('keydown', function (e) {
         return;
     }
 
+    if (e.key === 'Enter' &&
+        ((target.closest('.col-prescription-dose')?.querySelector('[role="listbox"]')) ||
+         (target.closest('.prescription-mane-control')?.querySelector('[role="listbox"]')))) {
+        e.preventDefault();
+        return;
+    }
+
     // Ignore Enter on buttons or submit elements so click events trigger normally
     if (target.type === 'button' || target.type === 'submit') {
         return;
@@ -241,7 +248,7 @@ document.addEventListener('keydown', function (e) {
             : [];
         const currentRowIndex = rows.indexOf(row);
         const nextRow = currentRowIndex >= 0 ? rows[currentRowIndex + 1] : null;
-        const nextCategory = nextRow?.querySelector('td.col-category select:not([disabled])');
+        const nextCategory = nextRow?.querySelector('td.col-category input:not([disabled])');
         if (nextCategory && nextCategory.offsetWidth > 0 && nextCategory.offsetHeight > 0) {
             e.preventDefault();
             e.stopPropagation();
@@ -387,7 +394,7 @@ window.focusCaseSheetTabFirstField = function (tabName) {
         symptoms: '.symptoms-tab-form .symptoms-first-field',
         diagnosis: '.diagnosis-table tbody tr[data-diagnosis-sno] .diagnosis-first-field',
         investigation: '.investigation-table tbody tr[data-investigation-sno] .investigation-test-input',
-        prescription: '.prescription-table tbody tr[data-prescription-sno] td.col-category select:not([disabled])'
+        prescription: '.prescription-table tbody tr[data-prescription-sno] td.col-category input:not([disabled])'
     };
     const selector = selectors[String(tabName || '').toLowerCase()];
     if (!selector) return;
@@ -414,7 +421,7 @@ window.focusLastPrescriptionCategoryInput = function (containerSelector) {
     setTimeout(function () {
         const container = document.querySelector(containerSelector || '.prescription-tab-form, .casesheet-modal');
         if (!container) return;
-        const categoryFields = Array.from(container.querySelectorAll('.prescription-table tbody td.col-category select:not([disabled])'));
+        const categoryFields = Array.from(container.querySelectorAll('.prescription-table tbody td.col-category input:not([disabled])'));
         if (categoryFields.length > 0) {
             categoryFields[categoryFields.length - 1].focus();
         }
@@ -425,7 +432,7 @@ window.focusFirstPrescriptionCategoryInput = function () {
     let attempts = 0;
     const focusCategory = function () {
         const category = document.querySelector(
-            '.prescription-table tbody tr[data-prescription-sno] td.col-category select:not([disabled])');
+            '.prescription-table tbody tr[data-prescription-sno] td.col-category input:not([disabled])');
         if (category) {
             category.focus();
             return;

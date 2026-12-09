@@ -1133,6 +1133,8 @@
 @code {
     [Parameter]
     public string? OpIdStr { get; set; }
+    [SupplyParameterFromQuery(Name = "editBill")]
+    public bool IsBillListEdit { get; set; }
     [Parameter] public bool Embedded { get; set; }
     [Parameter] public IPRegistrationModel.IpRegistrationModel? InitialIpAdmission { get; set; }
     [Parameter] public SharedComponents.Rcl.Models.CustomerModel? InitialPatient { get; set; }
@@ -2700,16 +2702,31 @@
         EvaluateRights();
         PrefillEmbeddedAdmission();
         var initialOpId = OpIdStr;
+        var deferEditSupportLookups = IsBillListEdit && Guid.TryParse(initialOpId, out _);
         var initialBillLoad = string.IsNullOrWhiteSpace(initialOpId)
             ? null
             : HmsBillingService.GetBillByGuidAsync(initialOpId);
-        var lookupLoad = LoadLookupDataAsync();
+        var lookupLoad = LoadLookupDataAsync(deferEditSupportLookups);
         await lookupLoad;
         _isLookupDataLoaded = true;
         var hasMatchingInitialBill = initialBillLoad != null &&
                                      string.Equals(initialOpId, OpIdStr, StringComparison.OrdinalIgnoreCase);
         var initialBill = hasMatchingInitialBill ? await initialBillLoad! : null;
+        var isDirectBillEdit = initialBill != null &&
+                               string.Equals(initialBill.requestguid, initialOpId, StringComparison.OrdinalIgnoreCase);
+        if (deferEditSupportLookups && !isDirectBillEdit)
+        {
+            await LoadBranchesAsync();
+            await LoadCountersAsync();
+            await Task.WhenAll(
+                CheckBillNoSequenceAsync(),
+                LoadEditSupportLookupsAsync());
+        }
         await ProcessCurrentParametersAsync(initialBill, hasMatchingInitialBill);
+        if (isDirectBillEdit)
+        {
+            _ = LoadEditSupportLookupsAsync(initialBill!);
+        }
         EvaluateRights();
     }
 
@@ -2812,10 +2829,13 @@
         showBillingScreen = true;
     }
 
-    private async Task LoadLookupDataAsync()
+    private async Task LoadLookupDataAsync(bool deferEditSupportLookups = false)
     {
-        await LoadBranchesAsync();
-        await LoadCountersAsync();
+        if (!deferEditSupportLookups)
+        {
+            await LoadBranchesAsync();
+            await LoadCountersAsync();
+        }
 
         async Task LoadLabSettingAsync()
         {
@@ -2843,69 +2863,214 @@
             }
         }
 
-        async Task LoadRegistrationsAsync()
+        var lookupTasks = new List<Task>
         {
-            if (Embedded)
-            {
-                allRegistrations = new();
-                return;
-            }
-
-            try
-            {
-                allRegistrations = await AppointmentBookingService.GetAllOpRegistrationsAsync() ?? new();
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"Error loading registrations: {ex.Message}");
-                allRegistrations ??= new();
-            }
-        }
-
-        async Task LoadActiveAdmissionsAsync()
-        {
-            if (Embedded && InitialIpAdmission != null)
-            {
-                activeAdmissions = new() { InitialIpAdmission };
-                return;
-            }
-
-            try
-            {
-                activeAdmissions = await IpRegistrationService.GetActiveAdmissionsAsync() ?? new();
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"Error loading active admissions: {ex.Message}");
-                activeAdmissions ??= new();
-            }
-        }
-
-        async Task LoadItemsAsync()
-        {
-            try
-            {
-                allItems = await CaseSheetService.GetAllItemsAsync() ?? new();
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"Error loading items: {ex.Message}");
-                allItems ??= new();
-            }
-        }
-
-        await Task.WhenAll(
-            CheckBillNoSequenceAsync(),
             LoadLabSettingAsync(),
             LoadDoctorsAsync(),
-            LoadPaymodesAsync(),
-            LoadRegistrationsAsync(),
-            LoadActiveAdmissionsAsync(),
-            LoadItemsAsync());
+            LoadPaymodesAsync()
+        };
+        if (!deferEditSupportLookups)
+        {
+            lookupTasks.Add(CheckBillNoSequenceAsync());
+            lookupTasks.Add(LoadRegistrationsAsync());
+            lookupTasks.Add(LoadActiveAdmissionsAsync());
+            lookupTasks.Add(LoadItemsAsync());
+        }
+        await Task.WhenAll(lookupTasks);
 
         // test_master loaded separately after session is ready (see LoadTestMastersAsync)
 
         EnsurePredefinedData();
+    }
+
+    private async Task LoadEditSupportLookupsAsync(HmsBillResponse? directBill = null)
+    {
+        try
+        {
+            await Task.WhenAll(
+                LoadRegistrationsAsync(),
+                LoadActiveAdmissionsAsync(),
+                LoadItemsAsync());
+
+            if (directBill == null)
+            {
+                return;
+            }
+            if (!string.Equals(billModel.requestguid, directBill.requestguid, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+
+            if (!string.IsNullOrWhiteSpace(directBill.op_id) && Guid.TryParse(directBill.op_id, out var opId))
+            {
+                var registration = allRegistrations.FirstOrDefault(r => r.op_id == opId || r.booking_id == opId);
+                if (registration != null)
+                {
+                    selectedOpNo = registration.op_no;
+                }
+            }
+
+            if (directBill.ip_id.HasValue)
+            {
+                try
+                {
+                    var admission = activeAdmissions.FirstOrDefault(a => a.ip_id == directBill.ip_id.Value);
+                    if (admission != null)
+                    {
+                        selectedIpNo = admission.ip_no;
+                    }
+                    else
+                    {
+                        var ipRegistration = await IpRegistrationService.GetIpRegistrationByIdAsync(directBill.ip_id.Value);
+                        if (ipRegistration != null)
+                        {
+                            selectedIpNo = ipRegistration.ip_no;
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"Error resolving IP number for edited bill: {ex.Message}");
+                }
+            }
+
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Error loading bill support data: {ex.Message}");
+        }
+    }
+
+    private async Task LoadDirectBillAuxiliaryDataAsync(decimal custId)
+    {
+        try
+        {
+            var tasks = new List<Task> { LoadUnbilledChargesAsync() };
+            if (custId > 0)
+            {
+                tasks.Add(CheckPatientAdvanceAsync(custId));
+            }
+
+            await Task.WhenAll(tasks);
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Error loading edited bill auxiliary data: {ex.Message}");
+        }
+    }
+
+    private async Task ApplyDirectBillPatientDetailsAsync(
+        Task<SharedComponents.Rcl.Models.CustomerModel?> patientMasterTask,
+        string? requestGuid,
+        decimal custId)
+    {
+        try
+        {
+            var patientMaster = await patientMasterTask;
+            if (patientMaster == null ||
+                !string.Equals(billModel.requestguid, requestGuid, StringComparison.OrdinalIgnoreCase) ||
+                billModel.custid != (long)custId)
+            {
+                return;
+            }
+
+            if (string.IsNullOrWhiteSpace(billModel.patient_name) ||
+                billModel.patient_name.StartsWith("Patient ID", StringComparison.OrdinalIgnoreCase))
+            {
+                billModel.patient_name = string.IsNullOrEmpty(patientMaster.namewithinitials)
+                    ? patientMaster.name
+                    : patientMaster.namewithinitials;
+            }
+            if (string.IsNullOrWhiteSpace(billModel.mobileno))
+            {
+                billModel.mobileno = patientMaster.mobile;
+            }
+            if (string.IsNullOrWhiteSpace(billModel.gender))
+            {
+                billModel.gender = patientMaster.gender;
+            }
+            if (string.IsNullOrWhiteSpace(billModel.dateofbirth) && patientMaster.dateofbirth.HasValue)
+            {
+                billModel.dateofbirth = patientMaster.dateofbirth.Value.ToString("yyyy-MM-dd");
+            }
+            if (string.IsNullOrWhiteSpace(billModel.ageyears))
+            {
+                billModel.ageyears = GetCustomerAgeYears(patientMaster);
+            }
+            if (patientMaster.ftcode.HasValue && patientMaster.ftcode.Value > 0)
+            {
+                billModel.ftcode = patientMaster.ftcode.Value;
+            }
+
+            SetPatientPrefix(billModel.patient_name, patientMaster.nametitile, billModel.gender);
+            if (!string.IsNullOrEmpty(billModel.dateofbirth) &&
+                DateOnly.TryParse(billModel.dateofbirth, out var parsedDob))
+            {
+                dobSelected = parsedDob;
+            }
+            patientSearchQuery = string.IsNullOrWhiteSpace(billModel.patient_name)
+                ? $"CUST-{billModel.custid}"
+                : $"{billModel.patient_name} (CUST-{billModel.custid})";
+            SaveStateToService();
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Error applying patient details to edited bill: {ex.Message}");
+        }
+    }
+
+    private async Task LoadRegistrationsAsync()
+    {
+        if (Embedded)
+        {
+            allRegistrations = new();
+            return;
+        }
+
+        try
+        {
+            allRegistrations = await AppointmentBookingService.GetAllOpRegistrationsAsync() ?? new();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Error loading registrations: {ex.Message}");
+            allRegistrations ??= new();
+        }
+    }
+
+    private async Task LoadActiveAdmissionsAsync()
+    {
+        if (Embedded && InitialIpAdmission != null)
+        {
+            activeAdmissions = new() { InitialIpAdmission };
+            return;
+        }
+
+        try
+        {
+            activeAdmissions = await IpRegistrationService.GetActiveAdmissionsAsync() ?? new();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Error loading active admissions: {ex.Message}");
+            activeAdmissions ??= new();
+        }
+    }
+
+    private async Task LoadItemsAsync()
+    {
+        try
+        {
+            allItems = await CaseSheetService.GetAllItemsAsync() ?? new();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"Error loading items: {ex.Message}");
+            allItems ??= new();
+        }
     }
 
     private void EnsurePredefinedData()
@@ -3157,8 +3322,12 @@
                     var selectedGender = hasCurrentPatientDemographics ? billModel.gender : null;
                     var selectedDob = hasCurrentPatientDemographics ? billModel.dateofbirth : null;
                     var selectedAgeYears = hasCurrentPatientDemographics ? billModel.ageyears : null;
-                    var patientMaster = !Embedded && resolvedCustId > 0 && !hasCurrentPatientDemographics
-                        ? await FetchCustomerByIdAsync(resolvedCustId)
+                    var shouldFetchPatientMaster = !Embedded && resolvedCustId > 0 && !hasCurrentPatientDemographics;
+                    var patientMasterTask = shouldFetchPatientMaster
+                        ? FetchCustomerByIdAsync(resolvedCustId)
+                        : Task.FromResult<SharedComponents.Rcl.Models.CustomerModel?>(null);
+                    var patientMaster = shouldFetchPatientMaster && !hasPreloadedBill
+                        ? await patientMasterTask
                         : null;
                     var customerDetails = resolvedCustId > 0
                         ? allCustomersCache?.FirstOrDefault(c => c.custid == resolvedCustId)
@@ -3247,7 +3416,7 @@
                         {
                             selectedIpNo = activeIp.ip_no;
                         }
-                        else
+                        else if (!string.Equals(billModel.requestguid, opIdStr, StringComparison.OrdinalIgnoreCase))
                         {
                             var ipReg = await IpRegistrationService.GetIpRegistrationByIdAsync(billModel.ip_id.Value);
                             if (ipReg != null)
@@ -3274,11 +3443,12 @@
 
                     RecalculateTotals();
                     ToastService.ShowSuccess("Loaded bill for editing.");
-                    if (billModel.custid > 0)
+                    StateHasChanged();
+                    if (hasPreloadedBill && shouldFetchPatientMaster)
                     {
-                        await CheckPatientAdvanceAsync((decimal)billModel.custid);
+                        _ = ApplyDirectBillPatientDetailsAsync(patientMasterTask, billModel.requestguid, resolvedCustId);
                     }
-                    await LoadUnbilledChargesAsync();
+                    _ = LoadDirectBillAuxiliaryDataAsync(billModel.custid);
                     return;
                 }
             }
