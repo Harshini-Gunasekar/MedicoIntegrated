@@ -1,0 +1,549 @@
+@page "/schedulemaster"
+@using Booking.Models
+@using System.Net
+@using System.Net.Http.Json
+@using System.Text.Json
+@inject IHttpClientFactory ClientFactory
+@inject NavigationManager Nav
+@inject Booking.Services.NotificationService NotificationService
+@inject Microsoft.AspNetCore.Components.Server.ProtectedBrowserStorage.ProtectedLocalStorage SessionStorage
+@inject Booking.Services.ToastService ToastService
+@inject SharedComponents.Rcl.Services.TenantSessionState TenantState
+@inject Booking.Services.RoleMasterService RoleService
+
+<div class="schedule-page">
+    <div class="schedule-header">
+        <div class="header-title">
+            <h1>Schedule Master</h1>
+            <span class="header-subtitle">Schedule Configuration</span>
+        </div>
+        <div class="header-actions">
+            <div class="search-wrap">
+                <i class="bi bi-search"></i>
+                <input class="form-control" type="search" placeholder="Quick find..." value="@SearchQuery" @oninput="OnSearchInput" />
+            </div>
+            @if (HasCreateRight)
+            {
+                <button type="button" class="add-button" @onclick="AddSchedule">+ New Schedule Entry</button>
+            }
+        </div>
+    </div>
+
+    <div class="schedule-content">
+        <div class="table-responsive">
+            <table class="table schedule-table mb-0">
+                <thead>
+                    <tr>
+                        <th>ORDER NO</th>
+                        <th>SCHEDULE CODE</th>
+                        <th>SCHEDULE NAME</th>
+                        <th>DESCRIPTION</th>
+                        <th>ENTERED DATE</th>
+                        <th>MODIFIED DATE</th>
+                        <th>ACTION</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @if (IsLoading)
+                    {
+                        <tr><td colspan="7" class="table-message"><span class="spinner-border spinner-border-sm"></span> Loading schedules...</td></tr>
+                    }
+                    else if (!string.IsNullOrWhiteSpace(LoadError))
+                    {
+                        <tr><td colspan="7" class="table-message error-message">@LoadError</td></tr>
+                    }
+                    else if (FilteredSchedules.Any())
+                    {
+                        @foreach (var row in PagedSchedules.Select((item, index) => new { item, index }))
+                        {
+                            <tr>
+                                <td class="col-order">@(((CurrentPage - 1) * ItemsPerPage) + row.index + 1)</td>
+                                <td class="col-code">@(string.IsNullOrWhiteSpace(row.item.schedulecode) ? "—" : row.item.schedulecode)</td>
+                                <td class="col-name">@row.item.schedulename</td>
+                                <td class="col-description">@(string.IsNullOrWhiteSpace(row.item.description) ? "—" : row.item.description)</td>
+                                <td class="col-date">@FormatScheduleDate(row.item.entereddate)</td>
+                                <td class="col-date">@FormatScheduleDate(row.item.ibsdate)</td>
+                                <td class="col-action">
+                                    @if (HasEditRight)
+                                    {
+                                        <button type="button" class="action-button edit" title="Edit" @onclick="() => EditSchedule(row.item)"><i class="bi bi-pencil"></i></button>
+                                    }
+                                    @if (HasDeleteRight)
+                                    {
+                                        <button type="button" class="action-button delete" title="Delete" @onclick="() => ConfirmDelete(row.item)"><i class="bi bi-trash"></i></button>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    }
+                    else
+                    {
+                        <tr><td colspan="7" class="table-message">No schedules found</td></tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        @if (!IsLoading && string.IsNullOrWhiteSpace(LoadError) && FilteredSchedules.Any())
+        {
+            <div class="table-footer">
+                <div>Showing <strong>@(((CurrentPage - 1) * ItemsPerPage) + 1)</strong> to <strong>@Math.Min(CurrentPage * ItemsPerPage, FilteredSchedules.Count())</strong> of <strong>@FilteredSchedules.Count()</strong> entries</div>
+                @if (TotalPages > 1)
+                {
+                    <div class="pagination-controls">
+                        <button type="button" class="page-button" disabled="@(CurrentPage <= 1)" @onclick="() => ChangePage(CurrentPage - 1)">‹ Previous</button>
+                        @for (var page = 1; page <= TotalPages; page++)
+                        {
+                            var pageNumber = page;
+                            <button type="button" class="page-button @(CurrentPage == pageNumber ? "active" : "")" @onclick="() => ChangePage(pageNumber)">@pageNumber</button>
+                        }
+                        <button type="button" class="page-button" disabled="@(CurrentPage >= TotalPages)" @onclick="() => ChangePage(CurrentPage + 1)">Next ›</button>
+                    </div>
+                }
+            </div>
+        }
+    </div>
+</div>
+
+@if (ShowModal)
+{
+    <div class="modal-overlay">
+        <section class="schedule-modal" role="dialog" aria-modal="true" aria-labelledby="schedule-modal-title">
+            <header class="modal-heading">
+                <h2 id="schedule-modal-title">@(IsEdit ? "Edit Schedule" : "Add Schedule")</h2>
+                <button type="button" class="close-button" aria-label="Close" @onclick="CloseModal"><i class="bi bi-x-lg"></i></button>
+            </header>
+            <EditForm Model="CurrentItem" OnValidSubmit="SaveSchedule" autocomplete="off">
+                <div class="modal-body">
+                    <div class="form-field">
+                        <label for="schedule-name">Schedule Name <span>*</span></label>
+                        <InputText id="schedule-name" class="form-control" @bind-Value="CurrentItem.schedulename" placeholder="Enter schedule name" />
+                    </div>
+                    <div class="form-field">
+                        <label for="schedule-code">Schedule Code</label>
+                        <InputText id="schedule-code" class="form-control" @bind-Value="CurrentItem.schedulecode" placeholder="Enter schedule code" />
+                    </div>
+                    <div class="form-field">
+                        <label for="schedule-description">Description</label>
+                        <InputTextArea id="schedule-description" class="form-control description-input" @bind-Value="CurrentItem.description" rows="3" placeholder="Optional description" />
+                    </div>
+                </div>
+                <footer class="modal-footer">
+                    <button type="button" class="cancel-button" @onclick="CloseModal">Cancel</button>
+                    <button type="submit" class="save-button" disabled="@IsSaving">
+                        @if (IsSaving)
+                        {
+                            <span class="spinner-border spinner-border-sm"></span>
+                        }
+                        else
+                        {
+                            <i class="bi bi-check2-circle"></i>
+                        }
+                        @(IsSaving ? "Saving..." : IsEdit ? "Update Schedule" : "Save Schedule")
+                    </button>
+                </footer>
+            </EditForm>
+        </section>
+    </div>
+}
+
+@if (ShowDeleteConfirmation && PendingDelete is not null)
+{
+    <div class="modal-overlay">
+        <section class="delete-modal" role="alertdialog" aria-modal="true">
+            <div class="delete-icon"><i class="bi bi-trash"></i></div>
+            <h2>Delete Schedule?</h2>
+            <p>Delete <strong>@PendingDelete.schedulename</strong>? This action cannot be undone.</p>
+            <div class="delete-actions">
+                <button type="button" class="cancel-button" @onclick="CancelDelete">Cancel</button>
+                <button type="button" class="delete-confirm-button" disabled="@IsDeleting" @onclick="DeleteSchedule">
+                    @(IsDeleting ? "Deleting..." : "Delete")
+                </button>
+            </div>
+        </section>
+    </div>
+}
+
+@code {
+    private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
+    private List<schedule_master> ScheduleList = new();
+    private schedule_master CurrentItem = new();
+    private schedule_master? PendingDelete;
+    private string DefaultTenantCode = string.Empty;
+    private string SearchQuery = string.Empty;
+    private string? LoadError;
+    private bool IsLoading;
+    private bool IsSaving;
+    private bool IsDeleting;
+    private bool ShowModal;
+    private bool ShowDeleteConfirmation;
+    private bool IsEdit;
+    private bool HasViewRight = true;
+    private bool HasCreateRight = true;
+    private bool HasEditRight = true;
+    private bool HasDeleteRight = true;
+    private int CurrentPage = 1;
+    private const int ItemsPerPage = 12;
+
+    private IEnumerable<schedule_master> FilteredSchedules => string.IsNullOrWhiteSpace(SearchQuery)
+        ? ScheduleList
+        : ScheduleList.Where(schedule =>
+            (schedule.schedulename?.Contains(SearchQuery, StringComparison.OrdinalIgnoreCase) ?? false) ||
+            (schedule.schedulecode?.Contains(SearchQuery, StringComparison.OrdinalIgnoreCase) ?? false) ||
+            (schedule.description?.Contains(SearchQuery, StringComparison.OrdinalIgnoreCase) ?? false));
+
+    private IEnumerable<schedule_master> PagedSchedules => FilteredSchedules.Skip((CurrentPage - 1) * ItemsPerPage).Take(ItemsPerPage);
+    private int TotalPages => (int)Math.Ceiling(FilteredSchedules.Count() / (double)ItemsPerPage);
+
+    private static string FormatScheduleDate(DateTime value) =>
+        value == DateTime.MinValue ? "—" : value.ToString("dd-MM-yyyy hh:mm tt");
+
+    protected override void OnInitialized() => EvaluateRights();
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        try
+        {
+            var tenantResult = await SessionStorage.GetAsync<string>("tenant_code");
+            DefaultTenantCode = tenantResult.Success ? tenantResult.Value ?? string.Empty : string.Empty;
+
+            if (!RoleService.IsPermissionsLoaded && !UserPermissionHelper.IsAdmin(null, TenantState))
+            {
+                var permissions = await SessionStorage.GetAsync<List<RolePermissionItem>>("UserRolePermissions");
+                if (permissions.Success && permissions.Value?.Any() == true)
+                {
+                    RoleService.SetUserPermissions(permissions.Value);
+                }
+                else if (TenantState?.UserCode > 0)
+                {
+                    await RoleService.LoadUserPermissionsAsync(TenantState.UserCode, TenantState.TenantCode);
+                }
+            }
+
+            EvaluateRights();
+            if (!HasViewRight && await UserPermissionHelper.IsAdminAsync(null, TenantState, SessionStorage))
+            {
+                HasViewRight = true;
+                HasCreateRight = true;
+                HasEditRight = true;
+                HasDeleteRight = true;
+            }
+
+            if (!HasViewRight)
+            {
+                ToastService.ShowError("You do not have permission to access Schedule Master.");
+                Nav.NavigateTo("/home");
+                return;
+            }
+
+            await LoadSchedules();
+        }
+        catch (Exception ex)
+        {
+            LoadError = $"Unable to initialize Schedule Master: {ex.Message}";
+            NotificationService.ShowNotification(LoadError, NotificationType.Error);
+        }
+        finally
+        {
+            StateHasChanged();
+        }
+    }
+
+    private void EvaluateRights()
+    {
+        if (UserPermissionHelper.IsAdmin(null, TenantState))
+        {
+            HasViewRight = HasCreateRight = HasEditRight = HasDeleteRight = true;
+            return;
+        }
+
+        if (RoleService.IsPermissionsLoaded)
+        {
+            HasViewRight = RoleService.HasRoleId(1099) || RoleService.HasAction("Inventory", "Schedule Master", "View") || RoleService.HasRight("Inventory", "Schedule Master");
+            HasCreateRight = RoleService.HasRoleId(1100) || RoleService.HasAction("Inventory", "Schedule Master", "Create");
+            HasEditRight = RoleService.HasRoleId(1101) || RoleService.HasAction("Inventory", "Schedule Master", "Edit");
+            HasDeleteRight = RoleService.HasRoleId(1102) || RoleService.HasAction("Inventory", "Schedule Master", "Delete");
+            return;
+        }
+
+        var rights = UserPermissionHelper.GetRights(null, TenantState, TenantState?.UserRightsList?.ToList(),
+            "Schedule Master", "Schedule_Master", "ScheduleMaster");
+        HasViewRight = rights.View;
+        HasCreateRight = rights.Add;
+        HasEditRight = rights.Edit;
+        HasDeleteRight = rights.Delete;
+    }
+
+    private long GetEffectiveUserCode()
+    {
+        if (TenantState?.UserCode > 0)
+        {
+            return TenantState.UserCode;
+        }
+
+        if (TenantState?.UserData?.UserCode.HasValue == true && TenantState.UserData.UserCode.Value > 0)
+        {
+            return TenantState.UserData.UserCode.Value;
+        }
+
+        return 1;
+    }
+
+    private HttpClient CreateTenantClient()
+    {
+        var client = ClientFactory.CreateClient("InventoryApi");
+        client.DefaultRequestHeaders.Remove("tenantcode");
+        client.DefaultRequestHeaders.Add("tenantcode", DefaultTenantCode);
+        client.DefaultRequestHeaders.Remove("usercode");
+        client.DefaultRequestHeaders.Add("usercode", GetEffectiveUserCode().ToString());
+        return client;
+    }
+
+    private async Task LoadSchedules()
+    {
+        IsLoading = true;
+        LoadError = null;
+        try
+        {
+            using var response = await CreateTenantClient().GetAsync("ItemMaster/getallschedule");
+            var body = await response.Content.ReadAsStringAsync();
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new HttpRequestException($"Schedule list request failed ({(int)response.StatusCode}): {body}");
+            }
+
+            using var document = JsonDocument.Parse(body);
+            var data = GetDataElement(document.RootElement);
+            ScheduleList = JsonSerializer.Deserialize<List<schedule_master>>(data.GetRawText(), JsonOptions)?
+                .Where(schedule => !schedule.isdeleted)
+                .OrderBy(schedule => schedule.schedulename)
+                .ToList() ?? new List<schedule_master>();
+        }
+        catch (Exception ex)
+        {
+            ScheduleList = new List<schedule_master>();
+            LoadError = $"Unable to load schedules: {ex.Message}";
+            NotificationService.ShowNotification(LoadError, NotificationType.Error);
+        }
+        finally
+        {
+            IsLoading = false;
+        }
+    }
+
+    private static JsonElement GetDataElement(JsonElement root)
+    {
+        if (root.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var property in root.EnumerateObject())
+            {
+                if (string.Equals(property.Name, "data", StringComparison.OrdinalIgnoreCase))
+                {
+                    return property.Value;
+                }
+            }
+        }
+
+        return root;
+    }
+
+    private static schedule_master? ParseSchedule(string body)
+    {
+        using var document = JsonDocument.Parse(body);
+        var data = GetDataElement(document.RootElement);
+        if (data.ValueKind == JsonValueKind.Array)
+        {
+            data = data.EnumerateArray().FirstOrDefault();
+        }
+
+        return data.ValueKind == JsonValueKind.Object
+            ? JsonSerializer.Deserialize<schedule_master>(data.GetRawText(), JsonOptions)
+            : null;
+    }
+
+    private async Task EditSchedule(schedule_master schedule)
+    {
+        if (!HasEditRight)
+        {
+            ToastService.ShowError("You do not have permission to edit schedules.");
+            return;
+        }
+
+        try
+        {
+            using var response = await CreateTenantClient().GetAsync($"ItemMaster/getschedulebyid?scheduleid={schedule.scheduleid}");
+            var body = await response.Content.ReadAsStringAsync();
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new HttpRequestException($"Schedule details request failed ({(int)response.StatusCode}): {body}");
+            }
+
+            CurrentItem = ParseSchedule(body) ?? throw new JsonException("The schedule details response did not contain a schedule.");
+            IsEdit = true;
+            ShowModal = true;
+        }
+        catch (Exception ex)
+        {
+            NotificationService.ShowNotification($"Unable to load schedule: {ex.Message}", NotificationType.Error);
+        }
+    }
+
+    private void AddSchedule()
+    {
+        if (!HasCreateRight)
+        {
+            ToastService.ShowError("You do not have permission to add schedules.");
+            return;
+        }
+
+        CurrentItem = new schedule_master
+        {
+            tenantcode = DefaultTenantCode,
+            usercode = (int)GetEffectiveUserCode(),
+            isdeleted = false,
+            entereddate = DateTime.Now,
+            ibsdate = DateTime.Now
+        };
+        IsEdit = false;
+        ShowModal = true;
+    }
+
+    private async Task SaveSchedule()
+    {
+        if (IsEdit && !HasEditRight)
+        {
+            ToastService.ShowError("You do not have permission to edit schedules.");
+            return;
+        }
+        if (!IsEdit && !HasCreateRight)
+        {
+            ToastService.ShowError("You do not have permission to add schedules.");
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(CurrentItem.schedulename))
+        {
+            NotificationService.ShowNotification("Schedule name is required.", NotificationType.Warning);
+            return;
+        }
+
+        IsSaving = true;
+        try
+        {
+            CurrentItem.schedulename = CurrentItem.schedulename.Trim();
+            CurrentItem.schedulecode = string.IsNullOrWhiteSpace(CurrentItem.schedulecode) ? null : CurrentItem.schedulecode.Trim();
+            CurrentItem.description = string.IsNullOrWhiteSpace(CurrentItem.description) ? null : CurrentItem.description.Trim();
+            CurrentItem.tenantcode = DefaultTenantCode;
+            CurrentItem.usercode = (int)GetEffectiveUserCode();
+
+            var endpoint = IsEdit ? "ItemMaster/updateschedule" : "ItemMaster/insertschedule";
+            using var response = await CreateTenantClient().PostAsJsonAsync(endpoint, CurrentItem);
+            var body = await response.Content.ReadAsStringAsync();
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new HttpRequestException($"Save request failed ({(int)response.StatusCode}): {body}");
+            }
+
+            NotificationService.ShowNotification(IsEdit ? "Schedule updated successfully." : "Schedule added successfully.", NotificationType.Success);
+            ShowModal = false;
+            await LoadSchedules();
+        }
+        catch (Exception ex)
+        {
+            NotificationService.ShowNotification($"Unable to save schedule: {ex.Message}", NotificationType.Error);
+        }
+        finally
+        {
+            IsSaving = false;
+        }
+    }
+
+    private void ConfirmDelete(schedule_master schedule)
+    {
+        if (!HasDeleteRight)
+        {
+            ToastService.ShowError("You do not have permission to delete schedules.");
+            return;
+        }
+
+        PendingDelete = schedule;
+        ShowDeleteConfirmation = true;
+    }
+
+    private async Task DeleteSchedule()
+    {
+        if (!HasDeleteRight || PendingDelete is null)
+        {
+            ToastService.ShowError("You do not have permission to delete schedules.");
+            return;
+        }
+
+        IsDeleting = true;
+        try
+        {
+            var endpoint = $"ItemMaster/deleteschedule?scheduleid={PendingDelete.scheduleid}";
+            using var client = CreateTenantClient();
+            using var response = await client.DeleteAsync(endpoint);
+            if (response.StatusCode == HttpStatusCode.MethodNotAllowed)
+            {
+                using var getResponse = await client.GetAsync(endpoint);
+                await EnsureDeleteSucceeded(getResponse);
+            }
+            else
+            {
+                await EnsureDeleteSucceeded(response);
+            }
+
+            NotificationService.ShowNotification("Schedule deleted successfully.", NotificationType.Success);
+            ShowDeleteConfirmation = false;
+            PendingDelete = null;
+            await LoadSchedules();
+        }
+        catch (Exception ex)
+        {
+            NotificationService.ShowNotification($"Unable to delete schedule: {ex.Message}", NotificationType.Error);
+        }
+        finally
+        {
+            IsDeleting = false;
+        }
+    }
+
+    private static async Task EnsureDeleteSucceeded(HttpResponseMessage response)
+    {
+        if (!response.IsSuccessStatusCode)
+        {
+            var body = await response.Content.ReadAsStringAsync();
+            throw new HttpRequestException($"Delete request failed ({(int)response.StatusCode}): {body}");
+        }
+    }
+
+    private void CancelDelete()
+    {
+        ShowDeleteConfirmation = false;
+        PendingDelete = null;
+    }
+
+    private void CloseModal()
+    {
+        ShowModal = false;
+        IsSaving = false;
+    }
+
+    private void OnSearchInput(ChangeEventArgs args)
+    {
+        SearchQuery = args.Value?.ToString() ?? string.Empty;
+        CurrentPage = 1;
+    }
+
+    private void ChangePage(int page)
+    {
+        if (page >= 1 && page <= Math.Max(1, TotalPages))
+        {
+            CurrentPage = page;
+        }
+    }
+}

@@ -252,10 +252,11 @@ namespace Booking.Services
                     req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", _tenantState.AuthToken);
                 }
 
-                var res = await Client.SendAsync(req);
+                using var res = await Client.SendAsync(req);
                 if (res.IsSuccessStatusCode)
                 {
-                    return await res.Content.ReadFromJsonAsync<List<long>>() ?? new List<long>();
+                    var responseBody = await res.Content.ReadAsStringAsync();
+                    return ParseUserRoleIds(responseBody);
                 }
                 Console.WriteLine($"[RoleMasterService] Error fetching user roles status: {res.StatusCode}");
                 return new List<long>();
@@ -264,6 +265,62 @@ namespace Booking.Services
             {
                 Console.WriteLine($"[RoleMasterService] Error fetching user roles: {ex.Message}");
                 return new List<long>();
+            }
+        }
+
+        private static List<long> ParseUserRoleIds(string responseBody)
+        {
+            using var document = JsonDocument.Parse(responseBody);
+            return ExtractUserRoleIds(document.RootElement).Distinct().ToList();
+        }
+
+        private static IEnumerable<long> ExtractUserRoleIds(JsonElement element)
+        {
+            if (element.ValueKind == JsonValueKind.Number && element.TryGetInt64(out var roleId))
+            {
+                yield return roleId;
+                yield break;
+            }
+
+            if (element.ValueKind == JsonValueKind.String &&
+                long.TryParse(element.GetString(), out roleId))
+            {
+                yield return roleId;
+                yield break;
+            }
+
+            if (element.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in element.EnumerateArray())
+                {
+                    foreach (var id in ExtractUserRoleIds(item))
+                    {
+                        yield return id;
+                    }
+                }
+
+                yield break;
+            }
+
+            if (element.ValueKind != JsonValueKind.Object)
+            {
+                yield break;
+            }
+
+            foreach (var property in element.EnumerateObject())
+            {
+                var name = property.Name.Replace("_", "").Replace("-", "");
+                if (name.Equals("roleid", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("roleids", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("roles", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("userroles", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("data", StringComparison.OrdinalIgnoreCase))
+                {
+                    foreach (var id in ExtractUserRoleIds(property.Value))
+                    {
+                        yield return id;
+                    }
+                }
             }
         }
 

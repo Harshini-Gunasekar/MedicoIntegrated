@@ -192,19 +192,6 @@
 
                     <div class="pharmacy-header-controls">
                     <div class="pharmacy-header-filters">
-                        <div class="filter-group pharmacy-header-store-filter">
-                            <span class="filter-label">
-                                Store:
-                            </span>
-                            <select class="filter-select" @bind="selectedReportWarehouseCode" @bind:after="OnWarehouseFilterChanged">
-                                <option value="0">All Stores</option>
-                                @foreach (var wh in WarehouseList)
-                                {
-                                    <option value="@wh.warehousecode">@wh.warehousename</option>
-                                }
-                            </select>
-                        </div>
-
                         <div class="filter-group pharmacy-header-date-filter">
                             <span class="filter-label">
                                 From:
@@ -351,6 +338,19 @@
             </div>
 
             <div class="card items-main-card">
+                <div class="pharmacy-table-store-toolbar">
+                    <div class="filter-group pharmacy-table-store-filter">
+                        <span class="filter-label">Store:</span>
+                        <select class="filter-select" @bind="selectedReportWarehouseCode" @bind:after="OnWarehouseFilterChanged">
+                            <option value="0">All Stores</option>
+                            @foreach (var wh in WarehouseList)
+                            {
+                                <option value="@wh.warehousecode">@wh.warehousename</option>
+                            }
+                        </select>
+                    </div>
+                </div>
+
                 @if (!string.IsNullOrEmpty(LoadErrorMessage))
                 {
                     <div class="alert alert-danger d-flex align-items-center justify-content-between m-3 p-3 rounded-3 border-danger shadow-sm" role="alert" style="background: #fef2f2; border: 1px solid #f87171;">
@@ -1477,6 +1477,7 @@
                                                            placeholder="Type to search item..."
                                                            autocomplete="off"
                                                            value="@GetItemInputValue(detail, index)"
+                                                           @oninput="@(e => OnItemTypeaheadInput(e, detail, index))"
                                                            @onfocus="@(() => OnItemSearchFocus(detail, index))"
                                                            @onblur="OnSearchBlur" />
                                                     @if (detail.itemcode > 0)
@@ -1546,10 +1547,10 @@
                                                             </table>
                                                         </div>
                                                     }
-                                                    else
+                                                    else if (!string.IsNullOrWhiteSpace(ItemSearchTexts.GetValueOrDefault(detail)))
                                                     {
                                                         <div class="custom-typeahead-dropdown" style="padding: 8px; text-align: center; color: #dc2626; font-size: 0.75rem;">
-                                                            No stock available for this item in selected store
+                                                            No matching items found in selected store
                                                         </div>
                                                     }
                                                 }
@@ -7350,33 +7351,13 @@
     }
 
     [JSInvokable]
-    public void OnItemSearchInputFromJs(int rowIndex, string typed, bool isBlur = false)
-    {
-        if (CurrentRequest?.details == null || rowIndex < 0 || rowIndex >= CurrentRequest.details.Count)
-            return;
-
-        var detail = CurrentRequest.details[rowIndex];
-        ItemSearchTexts[detail] = typed ?? "";
-        if (isBlur)
-        {
-            return;
-        }
-
-        _searchBlurCts?.Cancel();
-        ActiveItemSearchRow = rowIndex;
-        ActiveItemSearchIndex = 0;
-        UpdateItemSearchResults(detail, typed ?? "");
-        StateHasChanged();
-    }
-
-    [JSInvokable]
     public async Task HandleItemInputKeyDownFromJs(int rowIndex, string key, string currentValue)
     {
         if (CurrentRequest?.details == null || rowIndex < 0 || rowIndex >= CurrentRequest.details.Count)
             return;
 
         var detail = CurrentRequest.details[rowIndex];
-        if (key == "Enter" && !string.Equals(ItemSearchTexts.GetValueOrDefault(detail, ""), currentValue ?? "", StringComparison.Ordinal))
+        if (!string.Equals(ItemSearchTexts.GetValueOrDefault(detail, ""), currentValue ?? "", StringComparison.Ordinal))
         {
             ItemSearchTexts[detail] = currentValue ?? "";
             ActiveItemSearchRow = rowIndex;
@@ -7399,17 +7380,15 @@
         var availableItems = GetAvailableItemsForRow(detail);
         var query = searchText?.Trim() ?? "";
 
-        IEnumerable<inventory_item_master> filtered;
         if (string.IsNullOrEmpty(query))
         {
-            filtered = availableItems.Take(30);
+            _activeItemSearchResults.Clear();
+            return;
         }
-        else
-        {
-            filtered = availableItems
-                .Where(i => i.itemname != null && i.itemname.Contains(query, StringComparison.OrdinalIgnoreCase))
-                .Take(30);
-        }
+
+        var filtered = availableItems
+            .Where(i => i.itemname != null && i.itemname.Contains(query, StringComparison.OrdinalIgnoreCase))
+            .Take(30);
 
         var catDict = new Dictionary<long, string>();
         if (CategoryList != null)
@@ -7427,9 +7406,9 @@
         foreach (var item in filtered)
         {
             var pSize = item.packsize > 0 ? item.packsize : 1;
-            var dispMrp = GetPurchaseMrpForItem(item.itemcode, null);
-            if (dispMrp <= 0 && item.mrp > 0) dispMrp = item.mrp;
-            if (dispMrp <= 0 && item.salesrate > 0) dispMrp = item.salesrate;
+            var dispMrp = PurchaseItemMrpMap.TryGetValue(item.itemcode, out var purchaseMrp) && purchaseMrp > 0
+                ? purchaseMrp
+                : item.mrp > 0 ? item.mrp : item.salesrate;
             var dispUnitCost = dispMrp > 0 ? Math.Round(dispMrp / pSize, 2) : 0;
             var availStock = GetItemAvailableStockInStore(item.itemcode, item.itemname);
 
@@ -7640,10 +7619,12 @@
                 return;
             }
 
-            if (e.Key == "Enter" && ActiveBatchSearchRow == rowIndex
-                && ActiveBatchSearchIndex >= 0 && ActiveBatchSearchIndex < availableStocks.Count)
+            if (e.Key == "Enter" && ActiveBatchSearchRow == rowIndex && availableStocks.Count > 0)
             {
-                SelectBatchFromDropdown(detail, availableStocks[ActiveBatchSearchIndex]);
+                var selectedIndex = ActiveBatchSearchIndex >= 0 && ActiveBatchSearchIndex < availableStocks.Count
+                    ? ActiveBatchSearchIndex
+                    : 0;
+                SelectBatchFromDropdown(detail, availableStocks[selectedIndex]);
                 return;
             }
 

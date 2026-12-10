@@ -67,22 +67,25 @@ namespace Booking.Services
                                requestPath.Contains("/Tenant/login", StringComparison.OrdinalIgnoreCase) ||
                                isAnonymousRegister;
 
-            string effectiveTenant = _session.TenantCode;
-
-            if (string.IsNullOrEmpty(effectiveTenant))
+            string effectiveTenant = "";
+            if (request.Headers.TryGetValues("tenant_code", out var requestTenantCode) &&
+                !string.IsNullOrWhiteSpace(requestTenantCode.FirstOrDefault()))
             {
-                if (request.Headers.TryGetValues("tenantcode", out var tcVals) && tcVals.Any() && !string.IsNullOrWhiteSpace(tcVals.First()))
-                {
-                    effectiveTenant = tcVals.First();
-                }
-                else if (request.Headers.TryGetValues("tenant_code", out var tcVals2) && tcVals2.Any() && !string.IsNullOrWhiteSpace(tcVals2.First()))
-                {
-                    effectiveTenant = tcVals2.First();
-                }
-                else if (request.Headers.TryGetValues("tenant-code", out var tcVals3) && tcVals3.Any() && !string.IsNullOrWhiteSpace(tcVals3.First()))
-                {
-                    effectiveTenant = tcVals3.First();
-                }
+                effectiveTenant = requestTenantCode.First();
+            }
+            else if (request.Headers.TryGetValues("tenantcode", out var tenantCodeAlias) &&
+                     !string.IsNullOrWhiteSpace(tenantCodeAlias.FirstOrDefault()))
+            {
+                effectiveTenant = tenantCodeAlias.First();
+            }
+            else if (request.Headers.TryGetValues("tenant-code", out var tenantCodeHyphenated) &&
+                     !string.IsNullOrWhiteSpace(tenantCodeHyphenated.FirstOrDefault()))
+            {
+                effectiveTenant = tenantCodeHyphenated.First();
+            }
+            else if (!string.IsNullOrWhiteSpace(_session.TenantCode))
+            {
+                effectiveTenant = _session.TenantCode.Trim();
             }
 
             if (string.IsNullOrEmpty(effectiveTenant) && !isAnonymous)
@@ -111,11 +114,6 @@ namespace Booking.Services
                 {
                     // Session storage not accessible during prerendering or background invocation
                 }
-            }
-
-            if (string.IsNullOrEmpty(effectiveTenant) && !isAnonymous)
-            {
-                effectiveTenant = "0010"; // standard default tenant code
             }
 
             if (!string.IsNullOrEmpty(effectiveTenant) && !isAnonymousRegister)

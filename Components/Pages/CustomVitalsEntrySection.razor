@@ -1,0 +1,984 @@
+@using System.Globalization
+@using System.Text.Json
+@implements IAsyncDisposable
+@using medico_backend.Model
+@using Booking.Helpers
+@inject Microsoft.JSInterop.IJSRuntime JSRuntime
+@inject IHttpClientFactory ClientFactory
+@inject SharedComponents.Rcl.Services.TenantSessionState TenantState
+@inject Booking.Services.ToastService ToastService
+
+<section @ref="vitalsCard"
+         class="custom-vitals-card @(CompactLayout ? "custom-vitals-card-compact" : string.Empty)"
+         data-save-shortcut="@(CanSaveFromKeyboard ? "enabled" : "disabled")">
+    <header class="custom-vitals-header">
+        <div>
+            <h5><i class="bi bi-activity"></i> @Title</h5>
+            <span>Fields configured in Vitals Master</span>
+        </div>
+        @if (customFields.Count > 0)
+        {
+            <div class="custom-vitals-actions">
+                @if (ShowFieldPicker && !Disabled)
+                {
+                    <label class="custom-vitals-picker-label" for="@FieldPickerId">Add vital</label>
+                    <select id="@FieldPickerId"
+                            value="@fieldPickerValue"
+                            @onchange="OnFieldSelected"
+                            disabled="@(IsReadOnly || AvailableFields.Count == 0)">
+                        <option value="">Select a master item</option>
+                        @foreach (var field in AvailableFields)
+                        {
+                            <option value="@field.field_id">@field.field_name</option>
+                        }
+                    </select>
+                }
+                @if (entries.Count > 0)
+                {
+                    <label for="@HistorySelectId">Previous entry</label>
+                    <select id="@HistorySelectId" value="@SelectedEntryId" @onchange="OnEntryChanged" disabled="@isLoading">
+                        @if (CanCreate && !Disabled)
+                        {
+                            <option value="">New entry</option>
+                        }
+                        @for (var index = 0; index < entries.Count; index++)
+                        {
+                            var entry = entries[index];
+                            <option value="@entry.entry_id">
+                                Entry @(index + 1) - @FormatEntryDate(entry.created_at)
+                            </option>
+                        }
+                    </select>
+                }
+                else if (!isLoading && string.IsNullOrWhiteSpace(entriesError))
+                {
+                    <span class="custom-vitals-no-history">No previous entries</span>
+                }
+                @if (CanCreate && !Disabled)
+                {
+                    <button type="button" class="custom-vitals-new" @onclick="StartNewEntryAsync" disabled="@isLoading">
+                        <i class="bi bi-plus-circle"></i> Add New Vitals
+                    </button>
+                }
+            </div>
+        }
+        @if (CurrentEntryCreatedAt.HasValue)
+        {
+            <span class="custom-vitals-timestamp">
+                Recorded: @FormatEntryDate(CurrentEntryCreatedAt.Value)
+            </span>
+        }
+    </header>
+
+    @if (isLoading && customFields.Count == 0)
+    {
+        <div class="custom-vitals-message">Loading vitals...</div>
+    }
+    else if (!string.IsNullOrWhiteSpace(fieldsError))
+    {
+        <div class="custom-vitals-message error">@fieldsError</div>
+    }
+    else if (customFields.Count == 0)
+    {
+        <div class="custom-vitals-message">No fields are configured in Vitals Master.</div>
+    }
+    else
+    {
+        @if (!string.IsNullOrWhiteSpace(entriesError))
+        {
+            <div class="custom-vitals-message error">@entriesError</div>
+        }
+        <div class="custom-vitals-grid">
+            @foreach (var field in SelectedFields)
+            {
+                var dataType = GetDataType(field);
+                var isBloodPressure = UseBloodPressurePair && IsBloodPressureField(field);
+                var isBmiField = IsBmiField(field);
+                var isLargeTextField = UseLargeTextFields && IsLargeTextField(field);
+                var isTallTextField = CompactLayout && IsLargeTextField(field);
+                <div class="custom-vitals-field @(isLargeTextField ? "custom-vitals-field-wide" : string.Empty) @(isTallTextField ? "custom-vitals-field-tall" : string.Empty)">
+                    <label for="@GetFieldInputId(field.field_id)">@field.field_name</label>
+                    @if (isBmiField)
+                    {
+                        <input id="@GetFieldInputId(field.field_id)"
+                               class="custom-vitals-input"
+                               type="number"
+                               step="0.01"
+                               value="@GetValue(field.field_id)"
+                               disabled="true" />
+                    }
+                    else if (isBloodPressure)
+                    {
+                        <div class="custom-vitals-bp-inputs">
+                            <input id="@GetFieldInputId(field.field_id)"
+                                   class="custom-vitals-input"
+                                   type="text"
+                                   inputmode="decimal"
+                                   aria-label="Systolic blood pressure"
+                                   placeholder="Systolic"
+                                   value="@GetBloodPressurePart(field.field_id, 0)"
+                                   @oninput="args => SetBloodPressurePart(field.field_id, 0, args.Value?.ToString())"
+                                   disabled="@(IsReadOnly || dataType != "TEXT")" />
+                            <span>/</span>
+                            <input class="custom-vitals-input"
+                                   type="text"
+                                   inputmode="decimal"
+                                   aria-label="Diastolic blood pressure"
+                                   placeholder="Diastolic"
+                                   value="@GetBloodPressurePart(field.field_id, 1)"
+                                   @oninput="args => SetBloodPressurePart(field.field_id, 1, args.Value?.ToString())"
+                                   disabled="@(IsReadOnly || dataType != "TEXT")" />
+                        </div>
+                        @if (dataType != "TEXT")
+                        {
+                            <small class="custom-vitals-field-error">Set this BP field to TEXT in Vitals Master.</small>
+                        }
+                    }
+                    else if (dataType == "BOOLEAN")
+                    {
+                        <label class="custom-vitals-checkbox">
+                            <input id="@GetFieldInputId(field.field_id)"
+                                   type="checkbox"
+                                   checked="@IsChecked(field.field_id)"
+                                   @onchange="args => SetBooleanValue(field.field_id, args)"
+                                   disabled="@IsReadOnly" />
+                            <span>@(IsChecked(field.field_id) ? "Yes" : "No")</span>
+                        </label>
+                    }
+                    else if (isLargeTextField && dataType == "TEXT")
+                    {
+                        <textarea id="@GetFieldInputId(field.field_id)"
+                                  class="custom-vitals-input custom-vitals-textarea"
+                                  value="@GetValue(field.field_id)"
+                                  @oninput="args => SetValue(field.field_id, args.Value?.ToString())"
+                                  disabled="@IsReadOnly"></textarea>
+                    }
+                    else
+                    {
+                        <input id="@GetFieldInputId(field.field_id)"
+                               class="custom-vitals-input"
+                               type="@(dataType == "NUMBER" ? "number" : dataType == "DATE" ? "date" : "text")"
+                               step="@(dataType == "NUMBER" ? "any" : null)"
+                               min="@(dataType == "NUMBER" ? FormatNumber(field.normal_min) : null)"
+                               max="@(dataType == "NUMBER" ? FormatNumber(field.normal_max) : null)"
+                               value="@GetValue(field.field_id)"
+                               @oninput="args => SetValue(field.field_id, args.Value?.ToString())"
+                               disabled="@IsReadOnly" />
+                    }
+                    @if (!isBloodPressure && dataType == "NUMBER" && (field.normal_min.HasValue || field.normal_max.HasValue))
+                    {
+                        <small>Normal range: @FormatRange(field)</small>
+                    }
+                </div>
+            }
+        </div>
+        @if (ShowSaveButton && !IsReadOnly)
+        {
+            <div class="custom-vitals-footer">
+                <button type="button" class="custom-vitals-save" @onclick="SaveFromButtonAsync" disabled="@isSaving">
+                    @if (isSaving)
+                    {
+                        <span class="spinner-border spinner-border-sm" role="status"></span>
+                    }
+                    Save Vitals
+                </button>
+            </div>
+        }
+    }
+</section>
+
+@code {
+    [Parameter] public Guid? OpId { get; set; }
+    [Parameter] public Guid? IpId { get; set; }
+    [Parameter] public string OpNo { get; set; } = string.Empty;
+    [Parameter] public string IpNo { get; set; } = string.Empty;
+    [Parameter] public decimal CustId { get; set; }
+    [Parameter] public int Dcode { get; set; }
+    [Parameter] public bool Disabled { get; set; }
+    [Parameter] public bool ShowSaveButton { get; set; } = true;
+    [Parameter] public bool CanCreate { get; set; } = true;
+    [Parameter] public bool CanEdit { get; set; } = true;
+    [Parameter] public string Title { get; set; } = "Vitals";
+    [Parameter] public bool ShowFieldPicker { get; set; }
+    [Parameter] public bool UseBloodPressurePair { get; set; }
+    [Parameter] public bool UseLargeTextFields { get; set; }
+    [Parameter] public bool RequireValues { get; set; }
+    [Parameter] public bool CompactLayout { get; set; }
+    [Parameter] public EventCallback OnSaveRequested { get; set; }
+    [Parameter] public EventCallback<CustomVitalsModel.CustomVitalsEntrySnapshot> OnEntryStateChanged { get; set; }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, CachedVitalsFields> FieldCache =
+        new(StringComparer.OrdinalIgnoreCase);
+    private static readonly TimeSpan FieldCacheLifetime = TimeSpan.FromMinutes(5);
+
+    private readonly List<CustomVitalsModel.VitalsFieldModel> customFields = new();
+    private readonly List<CustomEntry> entries = new();
+    private readonly Dictionary<int, string?> values = new();
+    private readonly HashSet<int> selectedFieldIds = new();
+    private bool isLoading;
+    private bool isSaving;
+    private string? fieldsError;
+    private string? entriesError;
+    private Guid? currentEntryId;
+    private string? loadedContext;
+    private string fieldPickerValue = string.Empty;
+    private ElementReference vitalsCard;
+    private Microsoft.JSInterop.IJSObjectReference? saveShortcutModule;
+    private Microsoft.JSInterop.DotNetObjectReference<CustomVitalsEntrySection>? saveShortcutReference;
+
+    private string HistorySelectId => $"custom-vitals-history-{GetHashCode()}";
+    private string FieldPickerId => $"custom-vitals-field-picker-{GetHashCode()}";
+    private string SelectedEntryId => currentEntryId?.ToString() ?? string.Empty;
+    private bool IsReadOnly => Disabled || isLoading || (currentEntryId.HasValue ? !CanEdit : !CanCreate);
+    private bool CanSaveFromKeyboard => !IsReadOnly && (ShowSaveButton || OnSaveRequested.HasDelegate);
+    private List<CustomVitalsModel.VitalsFieldModel> AvailableFields => customFields
+        .Where(vitalField => !selectedFieldIds.Contains(vitalField.field_id))
+        .ToList();
+    private IEnumerable<CustomVitalsModel.VitalsFieldModel> SelectedFields => customFields
+        .Where(vitalField => selectedFieldIds.Contains(vitalField.field_id));
+    public IReadOnlyDictionary<string, string> CurrentEntryValues => GetCurrentEntryValues();
+    public DateTime? CurrentEntryCreatedAt
+    {
+        get
+        {
+            var createdAt = entries.FirstOrDefault(entry => entry.entry_id == currentEntryId)?.created_at;
+            return createdAt.HasValue && createdAt.Value != default ? createdAt : null;
+        }
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        var context = $"{NormalizeGuid(OpId)}|{NormalizeGuid(IpId)}|{CustId}";
+        if (string.Equals(context, loadedContext, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        loadedContext = context;
+        customFields.Clear();
+        entries.Clear();
+        values.Clear();
+        selectedFieldIds.Clear();
+        fieldPickerValue = string.Empty;
+        currentEntryId = null;
+        fieldsError = null;
+        entriesError = null;
+
+        isLoading = true;
+        try
+        {
+            await Task.WhenAll(LoadFieldsAsync(), LoadEntriesAsync());
+            SelectFieldsWithValues();
+            RecalculateBmi();
+        }
+        finally
+        {
+            isLoading = false;
+        }
+        await NotifyEntryStateChangedAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        saveShortcutModule = await JSRuntime.InvokeAsync<Microsoft.JSInterop.IJSObjectReference>(
+            "import",
+            "./Components/Pages/CustomVitalsEntrySection.razor.js");
+        saveShortcutReference = Microsoft.JSInterop.DotNetObjectReference.Create(this);
+        await saveShortcutModule.InvokeVoidAsync("attachSaveShortcut", vitalsCard, saveShortcutReference);
+    }
+
+    [Microsoft.JSInterop.JSInvokable]
+    public async Task SaveFromKeyboardAsync()
+    {
+        if (!CanSaveFromKeyboard)
+        {
+            return;
+        }
+
+        if (ShowSaveButton)
+        {
+            await SaveFromButtonAsync();
+        }
+        else
+        {
+            await OnSaveRequested.InvokeAsync();
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (saveShortcutModule is not null)
+        {
+            try
+            {
+                await saveShortcutModule.InvokeVoidAsync("detachSaveShortcut", vitalsCard);
+            }
+            catch (Microsoft.JSInterop.JSDisconnectedException)
+            {
+            }
+
+            try
+            {
+                await saveShortcutModule.DisposeAsync();
+            }
+            catch (Microsoft.JSInterop.JSDisconnectedException)
+            {
+            }
+        }
+
+        saveShortcutReference?.Dispose();
+    }
+
+    public async Task<bool> SaveAsync()
+    {
+        if (isLoading || isSaving)
+        {
+            ToastService.ShowWarning("Vitals are still loading or saving.");
+            return false;
+        }
+
+        if (customFields.Count == 0 || !HasValuesToSave())
+        {
+            if (RequireValues)
+            {
+                ToastService.ShowWarning("Select a master item and enter a vital before saving.");
+                return false;
+            }
+            return true;
+        }
+
+        isSaving = true;
+        try
+        {
+            RecalculateBmi();
+            var tenantCode = GetLoginTenantCode();
+            var request = new CustomVitalsModel.SaveCustomVitalsRequest
+            {
+                entry_id = currentEntryId,
+                op_id = ValidGuid(OpId),
+                op_no = string.IsNullOrWhiteSpace(OpNo) ? null : OpNo,
+                ip_id = ValidGuid(IpId),
+                ip_no = string.IsNullOrWhiteSpace(IpNo) ? null : IpNo,
+                custid = CustId,
+                dcode = Dcode,
+                usercode = GetUserCode(),
+                values = customFields
+                    .Select(field => new CustomVitalsModel.VitalValueInput
+                    {
+                        field_id = field.field_id,
+                        value = GetValue(field.field_id)
+                    })
+                    .ToList()
+            };
+
+            using var client = ClientFactory.CreateClient("DoctorApi");
+            ApplyTenantHeaders(client, tenantCode);
+            using var response = await client.PostAsJsonAsync("api/CustomVitals/save", request);
+            var responseBody = await response.Content.ReadAsStringAsync();
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new HttpRequestException(
+                    $"Saving vitals failed ({(int)response.StatusCode}): {Truncate(responseBody)}");
+            }
+
+            var savedValues = new Dictionary<int, string?>(values);
+            currentEntryId = ReadEntryId(responseBody) ?? currentEntryId;
+            await LoadEntriesAsync();
+            if (!currentEntryId.HasValue)
+            {
+                currentEntryId = entries.FirstOrDefault()?.entry_id;
+            }
+            values.Clear();
+            foreach (var pair in savedValues)
+            {
+                values[pair.Key] = pair.Value;
+            }
+            SelectFieldsWithValues();
+
+            await NotifyEntryStateChangedAsync();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            ToastService.ShowError($"Unable to save vitals: {ex.Message}");
+            return false;
+        }
+        finally
+        {
+            isSaving = false;
+        }
+    }
+
+    private async Task LoadFieldsAsync()
+    {
+        try
+        {
+            var tenantCode = GetLoginTenantCode();
+            if (FieldCache.TryGetValue(tenantCode, out var cachedFields) &&
+                DateTimeOffset.UtcNow - cachedFields.CachedAt < FieldCacheLifetime)
+            {
+                customFields.AddRange(cachedFields.Fields);
+                if (!ShowFieldPicker)
+                {
+                    SelectFieldsWithValues();
+                }
+                return;
+            }
+
+            using var client = ClientFactory.CreateClient("DoctorApi");
+            ApplyTenantHeaders(client, tenantCode);
+            using var response = await client.GetAsync("api/CustomVitals/fields");
+            var body = await response.Content.ReadAsStringAsync();
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new HttpRequestException(
+                    $"Loading custom vital fields failed ({(int)response.StatusCode}): {Truncate(body)}");
+            }
+
+            using var document = JsonDocument.Parse(body);
+            var array = FindArray(document.RootElement);
+            var loaded = JsonSerializer.Deserialize<List<CustomVitalsModel.VitalsFieldModel>>(
+                array.GetRawText(),
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            if (loaded is null)
+            {
+                throw new JsonException("The custom vital fields response was empty or invalid.");
+            }
+
+            var activeFields = loaded
+                .Where(field => !field.isdeleted)
+                .OrderBy(field => field.display_order)
+                .ThenBy(field => field.field_name)
+                .ToList();
+            customFields.AddRange(activeFields);
+            CacheFields(TenantState?.TenantCode, activeFields);
+            if (!ShowFieldPicker)
+            {
+                SelectFieldsWithValues();
+            }
+        }
+        catch (Exception ex)
+        {
+            fieldsError = $"Unable to load custom vital fields: {ex.Message}";
+        }
+        finally
+        {
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task LoadEntriesAsync()
+    {
+        var query = GetEntryQuery();
+        if (query is null)
+        {
+            entriesError = "A valid OP or IP visit is required to load custom vital entries.";
+            return;
+        }
+
+        try
+        {
+            var tenantCode = GetLoginTenantCode();
+            using var client = ClientFactory.CreateClient("DoctorApi");
+            ApplyTenantHeaders(client, tenantCode);
+            using var response = await client.GetAsync($"api/CustomVitals/all?{query}");
+            var body = await response.Content.ReadAsStringAsync();
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new HttpRequestException(
+                    $"Loading custom vital entries failed ({(int)response.StatusCode}): {Truncate(body)}");
+            }
+
+            using var document = JsonDocument.Parse(body);
+            var array = FindArray(document.RootElement);
+            var loadedEntries = ParseEntries(array);
+            entries.Clear();
+            entries.AddRange(loadedEntries
+                .Where(entry => entry.entry_id != Guid.Empty)
+                .OrderByDescending(entry => entry.created_at));
+
+            var selected = entries.FirstOrDefault(entry => entry.entry_id == currentEntryId)
+                           ?? entries.FirstOrDefault();
+            currentEntryId = selected?.entry_id;
+            values.Clear();
+            if (selected is not null)
+            {
+                foreach (var pair in selected.values)
+                {
+                    values[pair.Key] = pair.Value;
+                }
+            }
+            entriesError = null;
+        }
+        catch (Exception ex)
+        {
+            entriesError = $"Unable to load custom vital entries: {ex.Message}";
+        }
+    }
+
+    private string? GetEntryQuery()
+    {
+        var opId = ValidGuid(OpId);
+        if (opId.HasValue)
+        {
+            return $"op_id={Uri.EscapeDataString(opId.Value.ToString())}";
+        }
+
+        var ipId = ValidGuid(IpId);
+        if (ipId.HasValue)
+        {
+            return $"ip_id={Uri.EscapeDataString(ipId.Value.ToString())}";
+        }
+
+        return CustId > 0
+            ? $"custid={CustId.ToString(CultureInfo.InvariantCulture)}"
+            : null;
+    }
+
+    public async Task StartNewEntryAsync()
+    {
+        if (Disabled || !CanCreate)
+        {
+            return;
+        }
+
+        currentEntryId = null;
+        values.Clear();
+        selectedFieldIds.Clear();
+        if (!ShowFieldPicker)
+        {
+            foreach (var field in customFields)
+            {
+                selectedFieldIds.Add(field.field_id);
+            }
+        }
+        fieldPickerValue = string.Empty;
+        RecalculateBmi();
+    }
+
+    public static void CacheFields(
+        string? tenantCode,
+        IEnumerable<CustomVitalsModel.VitalsFieldModel> fields)
+    {
+        var key = NormalizeTenantCode(tenantCode);
+        if (key is null)
+        {
+            return;
+        }
+
+        var activeFields = fields
+            .Where(field => !field.isdeleted)
+            .OrderBy(field => field.display_order)
+            .ThenBy(field => field.field_name)
+            .ToList();
+        FieldCache[key] = new CachedVitalsFields(DateTimeOffset.UtcNow, activeFields);
+    }
+
+    public static void InvalidateFieldCache(string? tenantCode)
+    {
+        var key = NormalizeTenantCode(tenantCode);
+        if (key is not null)
+        {
+            FieldCache.TryRemove(key, out _);
+        }
+    }
+
+    public static void ApplyTenantHeaders(HttpClient client, string tenantCode)
+    {
+        if (string.IsNullOrWhiteSpace(tenantCode))
+        {
+            throw new ArgumentException("A login tenant code is required.", nameof(tenantCode));
+        }
+
+        var normalizedTenantCode = tenantCode.Trim();
+        foreach (var header in new[] { "tenant_code", "tenantcode", "tenant-code" })
+        {
+            client.DefaultRequestHeaders.Remove(header);
+            client.DefaultRequestHeaders.Add(header, normalizedTenantCode);
+        }
+    }
+
+    private string GetLoginTenantCode() =>
+        NormalizeTenantCode(TenantState?.TenantCode)
+        ?? throw new InvalidOperationException("The login tenant code is not available.");
+
+    private static string? NormalizeTenantCode(string? tenantCode) =>
+        string.IsNullOrWhiteSpace(tenantCode) ? null : tenantCode.Trim();
+
+    private async Task OnEntryChanged(ChangeEventArgs args)
+    {
+        if (!Guid.TryParse(args.Value?.ToString(), out var entryId))
+        {
+            await StartNewEntryAsync();
+            return;
+        }
+
+        var selected = entries.FirstOrDefault(entry => entry.entry_id == entryId);
+        if (selected is null)
+        {
+            return;
+        }
+
+        currentEntryId = selected.entry_id;
+        values.Clear();
+        foreach (var pair in selected.values)
+        {
+            values[pair.Key] = pair.Value;
+        }
+        SelectFieldsWithValues();
+        RecalculateBmi();
+        await NotifyEntryStateChangedAsync();
+    }
+
+    private void OnFieldSelected(ChangeEventArgs args)
+    {
+        fieldPickerValue = string.Empty;
+        if (IsReadOnly || !int.TryParse(args.Value?.ToString(), out var fieldId) ||
+            customFields.All(field => field.field_id != fieldId))
+        {
+            return;
+        }
+
+        selectedFieldIds.Add(fieldId);
+    }
+
+    private void SelectFieldsWithValues()
+    {
+        selectedFieldIds.Clear();
+        if (!ShowFieldPicker)
+        {
+            foreach (var field in customFields)
+            {
+                selectedFieldIds.Add(field.field_id);
+            }
+        }
+        else
+        {
+            foreach (var pair in values.Where(pair => !string.IsNullOrWhiteSpace(pair.Value)))
+            {
+                if (customFields.Any(field => field.field_id == pair.Key))
+                {
+                    selectedFieldIds.Add(pair.Key);
+                }
+            }
+        }
+        fieldPickerValue = string.Empty;
+    }
+
+    private async Task SaveFromButtonAsync()
+    {
+        if (!HasValuesToSave())
+        {
+            ToastService.ShowWarning("Enter at least one vital before saving.");
+            return;
+        }
+
+        if (await SaveAsync())
+        {
+            ToastService.ShowSuccess("Vitals saved successfully.");
+        }
+    }
+
+    private string GetValue(int fieldId) =>
+        values.TryGetValue(fieldId, out var value) ? value ?? string.Empty : string.Empty;
+
+    private void SetValue(int fieldId, string? value)
+    {
+        values[fieldId] = value;
+        if (customFields.Any(field =>
+                field.field_id == fieldId &&
+                ((field.field_name ?? string.Empty).Contains("height", StringComparison.OrdinalIgnoreCase) ||
+                 (field.field_name ?? string.Empty).Contains("weight", StringComparison.OrdinalIgnoreCase))))
+        {
+            RecalculateBmi(clearWhenIncomplete: true);
+        }
+    }
+
+    private IReadOnlyDictionary<string, string> GetCurrentEntryValues()
+    {
+        var currentValues = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var field in customFields)
+        {
+            var value = GetValue(field.field_id);
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                currentValues[field.field_name] = value;
+            }
+        }
+
+        return currentValues;
+    }
+
+    private Task NotifyEntryStateChangedAsync() =>
+        OnEntryStateChanged.InvokeAsync(new CustomVitalsModel.CustomVitalsEntrySnapshot
+        {
+            values = GetCurrentEntryValues()
+                .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase),
+            created_at = CurrentEntryCreatedAt
+        });
+
+    private void RecalculateBmi(bool clearWhenIncomplete = false)
+    {
+        var heightField = customFields.FirstOrDefault(field =>
+            (field.field_name ?? string.Empty).Contains("height", StringComparison.OrdinalIgnoreCase));
+        var weightField = customFields.FirstOrDefault(field =>
+            (field.field_name ?? string.Empty).Contains("weight", StringComparison.OrdinalIgnoreCase));
+        var bmiField = customFields.FirstOrDefault(IsBmiField);
+
+        if (heightField is null || weightField is null || bmiField is null)
+        {
+            return;
+        }
+
+        if (!decimal.TryParse(GetValue(heightField.field_id), NumberStyles.Number,
+                CultureInfo.InvariantCulture, out var height) ||
+            !decimal.TryParse(GetValue(weightField.field_id), NumberStyles.Number,
+                CultureInfo.InvariantCulture, out var weight) ||
+            height <= 0 || weight <= 0)
+        {
+            if (clearWhenIncomplete)
+            {
+                values[bmiField.field_id] = string.Empty;
+            }
+            return;
+        }
+
+        var heightInMeters = height / 100m;
+        var bmi = Math.Round(weight / (heightInMeters * heightInMeters), 2);
+        values[bmiField.field_id] = bmi.ToString("0.00", CultureInfo.InvariantCulture);
+    }
+
+    private string GetBloodPressurePart(int fieldId, int part)
+    {
+        var storedValue = GetValue(fieldId);
+        var parts = storedValue.Split('/', 2, StringSplitOptions.TrimEntries);
+        return part < parts.Length ? parts[part] : string.Empty;
+    }
+
+    private void SetBloodPressurePart(int fieldId, int part, string? value)
+    {
+        var parts = new[] { GetBloodPressurePart(fieldId, 0), GetBloodPressurePart(fieldId, 1) };
+        parts[part] = value?.Trim() ?? string.Empty;
+        values[fieldId] = string.IsNullOrWhiteSpace(parts[0])
+            ? parts[1]
+            : string.IsNullOrWhiteSpace(parts[1])
+                ? parts[0]
+                : $"{parts[0]}/{parts[1]}";
+    }
+
+    private bool IsChecked(int fieldId) =>
+        bool.TryParse(GetValue(fieldId), out var isChecked) && isChecked;
+
+    private void SetBooleanValue(int fieldId, ChangeEventArgs args)
+    {
+        var isChecked = bool.TryParse(args.Value?.ToString(), out var parsed) && parsed;
+        values[fieldId] = isChecked ? "true" : "false";
+    }
+
+    private bool HasValuesToSave() =>
+        currentEntryId.HasValue || values.Values.Any(value => !string.IsNullOrWhiteSpace(value));
+
+    private int? GetUserCode()
+    {
+        if (TenantState?.UserCode > 0)
+        {
+            return TenantState.UserCode;
+        }
+
+        return TenantState?.UserData?.UserCode is > 0
+            ? TenantState.UserData.UserCode.Value
+            : null;
+    }
+
+    private static string GetDataType(CustomVitalsModel.VitalsFieldModel field) =>
+        string.IsNullOrWhiteSpace(field.data_type) ? "TEXT" : field.data_type.Trim().ToUpperInvariant();
+
+    private static bool IsBloodPressureField(CustomVitalsModel.VitalsFieldModel field)
+    {
+        var fieldName = field.field_name?.Trim() ?? string.Empty;
+        return string.Equals(fieldName, "BP", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(fieldName, "BP (mmHg)", StringComparison.OrdinalIgnoreCase) ||
+               fieldName.Contains("blood pressure", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsBmiField(CustomVitalsModel.VitalsFieldModel field) =>
+        (field.field_name ?? string.Empty).Contains("bmi", StringComparison.OrdinalIgnoreCase) ||
+        (field.field_name ?? string.Empty).Contains("body mass index", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsLargeTextField(CustomVitalsModel.VitalsFieldModel field) =>
+        (field.field_name ?? string.Empty).Contains("chief complaint", StringComparison.OrdinalIgnoreCase) ||
+        (field.field_name ?? string.Empty).Contains("allergy", StringComparison.OrdinalIgnoreCase);
+
+    private static string GetFieldInputId(int fieldId) => $"custom-vital-{fieldId}";
+
+    private static string? FormatNumber(decimal? value) =>
+        value?.ToString(CultureInfo.InvariantCulture);
+
+    private static string FormatRange(CustomVitalsModel.VitalsFieldModel field) =>
+        $"{FormatNumber(field.normal_min) ?? "-"} - {FormatNumber(field.normal_max) ?? "-"}";
+
+    private static string FormatEntryDate(DateTime value) =>
+        value == default
+            ? "Date unavailable"
+            : DateTimeHelper.ConvertUtcToIst(value)?.ToString("dd-MMM-yyyy hh:mm tt") ?? "Date unavailable";
+
+    private static string NormalizeGuid(Guid? value) =>
+        value.HasValue && value.Value != Guid.Empty ? value.Value.ToString() : string.Empty;
+
+    private static Guid? ValidGuid(Guid? value) =>
+        value.HasValue && value.Value != Guid.Empty ? value : null;
+
+    private static JsonElement FindArray(JsonElement element)
+    {
+        if (element.ValueKind == JsonValueKind.Array)
+        {
+            return element;
+        }
+
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var propertyName in new[] { "data", "entries", "items", "result" })
+            {
+                if (TryGetPropertyIgnoreCase(element, propertyName, out var nested))
+                {
+                    return FindArray(nested);
+                }
+            }
+        }
+
+        throw new JsonException("The custom vitals response must contain an array.");
+    }
+
+    private static List<CustomEntry> ParseEntries(JsonElement array)
+    {
+        var result = new List<CustomEntry>();
+        foreach (var item in array.EnumerateArray())
+        {
+            if (TryGetPropertyIgnoreCase(item, "isdeleted", out var deletedElement) &&
+                bool.TryParse(ReadScalar(deletedElement), out var isDeleted) && isDeleted)
+            {
+                continue;
+            }
+
+            if (!TryGetPropertyIgnoreCase(item, "entry_id", out var idElement) ||
+                !Guid.TryParse(ReadScalar(idElement), out var entryId))
+            {
+                continue;
+            }
+
+            var entry = new CustomEntry { entry_id = entryId };
+            if (TryGetPropertyIgnoreCase(item, "created_at", out var dateElement) &&
+                DateTime.TryParse(ReadScalar(dateElement), CultureInfo.InvariantCulture,
+                    DateTimeStyles.AssumeUniversal, out var createdAt))
+            {
+                entry.created_at = createdAt;
+            }
+
+            if (TryGetPropertyIgnoreCase(item, "values", out var valuesElement) &&
+                valuesElement.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var itemValue in valuesElement.EnumerateArray())
+                {
+                    if (!TryGetPropertyIgnoreCase(itemValue, "field_id", out var fieldIdElement) ||
+                        !int.TryParse(ReadScalar(fieldIdElement), NumberStyles.Integer,
+                            CultureInfo.InvariantCulture, out var fieldId))
+                    {
+                        continue;
+                    }
+
+                    var valueElement = TryGetPropertyIgnoreCase(itemValue, "value", out var inputValue)
+                        ? inputValue
+                        : TryGetPropertyIgnoreCase(itemValue, "value_text", out var textValue)
+                            ? textValue
+                            : TryGetPropertyIgnoreCase(itemValue, "value_number", out var numberValue)
+                                ? numberValue
+                                : default;
+                    if (valueElement.ValueKind != JsonValueKind.Undefined)
+                    {
+                        entry.values[fieldId] = ReadScalar(valueElement);
+                    }
+                }
+            }
+
+            result.Add(entry);
+        }
+
+        return result;
+    }
+
+    private static bool TryGetPropertyIgnoreCase(JsonElement element, string name, out JsonElement value)
+    {
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var property in element.EnumerateObject())
+            {
+                if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    value = property.Value;
+                    return true;
+                }
+            }
+        }
+
+        value = default;
+        return false;
+    }
+
+    private static string? ReadScalar(JsonElement element) => element.ValueKind switch
+    {
+        JsonValueKind.String => element.GetString(),
+        JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False => element.GetRawText(),
+        _ => null
+    };
+
+    private static Guid? ReadEntryId(string responseBody)
+    {
+        if (string.IsNullOrWhiteSpace(responseBody))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(responseBody);
+            var root = document.RootElement;
+            if (Guid.TryParse(ReadScalar(root), out var responseId))
+            {
+                return responseId;
+            }
+
+            if (TryGetPropertyIgnoreCase(root, "entry_id", out var idElement) ||
+                TryGetPropertyIgnoreCase(root, "data", out idElement) &&
+                idElement.ValueKind == JsonValueKind.Object &&
+                TryGetPropertyIgnoreCase(idElement, "entry_id", out idElement))
+            {
+                return Guid.TryParse(ReadScalar(idElement), out var entryId) ? entryId : null;
+            }
+        }
+        catch (JsonException)
+        {
+        }
+
+        return null;
+    }
+
+    private static string Truncate(string value) =>
+        string.IsNullOrWhiteSpace(value) ? "No error details were returned." :
+        value.Length <= 500 ? value : value.Substring(0, 500);
+
+    private sealed class CustomEntry
+    {
+        public Guid entry_id { get; set; }
+        public DateTime created_at { get; set; }
+        public Dictionary<int, string?> values { get; } = new();
+    }
+
+    private sealed record CachedVitalsFields(
+        DateTimeOffset CachedAt,
+        List<CustomVitalsModel.VitalsFieldModel> Fields);
+}

@@ -3,8 +3,6 @@
     window.pharmacyBilling = {
         dotNetHelper: null,
         isInitialized: false,
-        itemInputDebounceTimer: null,
-        itemInputPendingRow: null,
 
         setInputValue: function (id, val) {
             var el = document.getElementById(id);
@@ -274,11 +272,6 @@
                         if (!isNaN(itemRowIdx)) {
                             e.preventDefault();
                             e.stopPropagation();
-                            if (self.itemInputDebounceTimer) {
-                                clearTimeout(self.itemInputDebounceTimer);
-                                self.itemInputDebounceTimer = null;
-                                self.itemInputPendingRow = null;
-                            }
                             if (self.dotNetHelper) {
                                 self.dotNetHelper.invokeMethodAsync('HandleItemInputKeyDownFromJs', itemRowIdx, 'Enter', act.value || '');
                             }
@@ -319,11 +312,6 @@
                         if (!isNaN(navRowIdx)) {
                             e.preventDefault();
                             e.stopPropagation();
-                            if (self.itemInputDebounceTimer) {
-                                clearTimeout(self.itemInputDebounceTimer);
-                                self.itemInputDebounceTimer = null;
-                                self.itemInputPendingRow = null;
-                            }
                             if (self.dotNetHelper) {
                                 self.dotNetHelper.invokeMethodAsync('HandleItemInputKeyDownFromJs', navRowIdx, e.key, actEl.value || '');
                             }
@@ -333,51 +321,6 @@
                 }
             }, true);
 
-            // Debounced item search input listener (prevents per-keystroke SignalR round-trip & input flickering)
-            window.addEventListener('input', function (e) {
-                var target = e.target;
-                if (!target || !target.id || target.id.indexOf('item-input-') !== 0) return;
-                var rowIdx = parseInt(target.id.substring('item-input-'.length), 10);
-                if (isNaN(rowIdx)) return;
-
-                if (self.itemInputDebounceTimer) {
-                    clearTimeout(self.itemInputDebounceTimer);
-                }
-                self.itemInputPendingRow = rowIdx;
-                self.itemInputDebounceTimer = setTimeout(function () {
-                    self.itemInputDebounceTimer = null;
-                    self.itemInputPendingRow = null;
-                    if (self.dotNetHelper) {
-                        self.dotNetHelper.invokeMethodAsync('OnItemSearchInputFromJs', rowIdx, target.value || '', false);
-                    }
-                }, 120);
-            }, true);
-
-            // Cancel pending debounce if user clicks an item in the dropdown
-            window.addEventListener('mousedown', function (e) {
-                if (e.target && typeof e.target.closest === 'function' && e.target.closest('.item-search-row')) {
-                    if (self.itemInputDebounceTimer) {
-                        clearTimeout(self.itemInputDebounceTimer);
-                        self.itemInputDebounceTimer = null;
-                        self.itemInputPendingRow = null;
-                    }
-                }
-            }, true);
-
-            // Flush latest text to Blazor state on blur without reopening dropdown
-            window.addEventListener('focusout', function (e) {
-                var target = e.target;
-                if (!target || !target.id || target.id.indexOf('item-input-') !== 0) return;
-                if (self.itemInputDebounceTimer) {
-                    clearTimeout(self.itemInputDebounceTimer);
-                    self.itemInputDebounceTimer = null;
-                    var rowIdx = self.itemInputPendingRow;
-                    self.itemInputPendingRow = null;
-                    if (rowIdx !== null && self.dotNetHelper) {
-                        self.dotNetHelper.invokeMethodAsync('OnItemSearchInputFromJs', rowIdx, target.value || '', true);
-                    }
-                }
-            }, true);
         }
     };
     window.focusElement = function (id) { window.pharmacyBilling.focusElement(id); };

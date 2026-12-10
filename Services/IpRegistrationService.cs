@@ -91,7 +91,12 @@ namespace Booking.Services
         {
             try
             {
-                var response = await _http.PostAsJsonAsync("api/IpRegistration/discharge", request);
+                var jsonPayload = System.Text.Json.JsonSerializer.Serialize(
+                    request,
+                    new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+                Console.WriteLine($"[IpRegistrationService] POST api/IpRegistration/discharge payload: {jsonPayload}");
+                using var content = new StringContent(jsonPayload, System.Text.Encoding.UTF8, "application/json");
+                var response = await _http.PostAsync("api/IpRegistration/discharge", content);
                 var rawContent = await response.Content.ReadAsStringAsync();
                 var cleaned = rawContent?.Trim() ?? "";
 

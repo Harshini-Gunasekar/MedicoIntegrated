@@ -1,0 +1,502 @@
+@page "/vitals-master"
+@rendermode InteractiveServer
+@using System.Text.Json
+@using Booking.Helpers
+@inject IHttpClientFactory ClientFactory
+@inject Booking.Services.RoleMasterService RoleService
+@inject Booking.Services.ToastService ToastService
+@inject SharedComponents.Rcl.Services.TenantSessionState TenantState
+@inject Microsoft.AspNetCore.Components.Server.ProtectedBrowserStorage.ProtectedLocalStorage SessionStorage
+@inject Microsoft.JSInterop.IJSRuntime JSRuntime
+@inject NavigationManager NavigationManager
+
+<PageTitle>Vitals Master</PageTitle>
+
+<div class="vitals-master-page">
+    <header class="vitals-master-header">
+        <div class="vitals-master-title">
+            <div class="vitals-master-icon"><span class="material-symbols-outlined">monitor_heart</span></div>
+            <div>
+                <h1>Vitals Master</h1>
+                <div class="vitals-master-subtitle"><span></span>Vitals Fields</div>
+            </div>
+        </div>
+        <div class="vitals-master-controls">
+            <div class="vitals-master-search">
+                <span class="material-symbols-outlined">search</span>
+                <input type="search" placeholder="Search vitals fields..."
+                       @bind="searchText" @bind:event="oninput" />
+            </div>
+            @if (hasCreateRight)
+            {
+                <button type="button" class="vitals-master-add" @onclick="OpenCreateForm">
+                    <span class="material-symbols-outlined">add</span> Add New
+                </button>
+            }
+        </div>
+    </header>
+
+    <section class="vitals-master-table-wrap">
+        <table class="vitals-master-table">
+            <thead>
+                <tr>
+                    <th class="order-col">ORDER NO</th>
+                    <th>FIELD NAME</th>
+                    <th>DATA TYPE</th>
+                    <th>NORMAL RANGE</th>
+                    <th>DISPLAY ORDER</th>
+                    <th class="date-col">ENTERED DATE</th>
+                    <th class="date-col">MODIFIED DATE</th>
+                    <th class="actions-col">ACTIONS</th>
+                </tr>
+            </thead>
+            <tbody>
+                @if (!isInitialized)
+                {
+                    <tr><td colspan="8" class="vitals-master-empty">Loading fields...</td></tr>
+                }
+                else if (loadError is not null)
+                {
+                    <tr><td colspan="8" class="vitals-master-empty error">@loadError</td></tr>
+                }
+                else if (FilteredFields.Count == 0)
+                {
+                    <tr><td colspan="8" class="vitals-master-empty">No fields found.</td></tr>
+                }
+                else
+                {
+                    @for (var index = 0; index < FilteredFields.Count; index++)
+                    {
+                        var field = FilteredFields[index];
+                        <tr>
+                            <td><span class="vitals-master-order">@($"{index + 1:00}")</span></td>
+                            <td class="vitals-master-value">@field.field_name</td>
+                            <td>@field.data_type</td>
+                            <td>@FormatNormalRange(field)</td>
+                            <td>@field.display_order</td>
+                            <td>@FormatDate(field.created_at)</td>
+                            <td>@FormatDate(field.updated_at)</td>
+                            <td>
+                                <div class="vitals-master-actions">
+                                    @if (hasEditRight)
+                                    {
+                                        <button type="button" class="vitals-master-icon-button" title="Edit"
+                                                @onclick="() => OpenEditForm(field)">
+                                            <span class="material-symbols-outlined">edit</span>
+                                        </button>
+                                    }
+                                    @if (hasDeleteRight)
+                                    {
+                                        <button type="button" class="vitals-master-icon-button delete" title="Delete"
+                                                @onclick="() => DeleteFieldAsync(field)" disabled="@isSaving">
+                                            <span class="material-symbols-outlined">delete</span>
+                                        </button>
+                                    }
+                                </div>
+                            </td>
+                        </tr>
+                    }
+                }
+            </tbody>
+        </table>
+    </section>
+</div>
+
+@if (showForm)
+{
+    <div class="vitals-master-modal-overlay">
+        <section class="vitals-master-modal" role="dialog" aria-modal="true" aria-labelledby="vitals-master-modal-title">
+            <header class="vitals-master-modal-header">
+                <h2 id="vitals-master-modal-title">@(isEditMode ? "Edit Vitals Field" : "New Vitals Field")</h2>
+                <button type="button" class="vitals-master-close" @onclick="CloseForm" aria-label="Close">×</button>
+            </header>
+            <div class="vitals-master-modal-body">
+                <label for="vitals-field-name">Field Name *</label>
+                <input id="vitals-field-name" class="vitals-master-input" @bind="currentField.field_name"
+                       placeholder="e.g. Peak Flow (L/min)" disabled="@isSaving" />
+                @if (isSubmitted && string.IsNullOrWhiteSpace(currentField.field_name))
+                {
+                    <div class="vitals-master-validation">Field name is required.</div>
+                }
+
+                <label for="vitals-data-type">Data Type *</label>
+                <select id="vitals-data-type" class="vitals-master-input" value="@currentField.data_type"
+                        @onchange="OnDataTypeChanged" disabled="@isSaving">
+                    <option value="NUMBER">Number</option>
+                    <option value="TEXT">Text</option>
+                    <option value="BOOLEAN">Boolean</option>
+                    <option value="DATE">Date</option>
+                </select>
+
+                @if (currentField.data_type == "NUMBER")
+                {
+                    <div class="vitals-master-range">
+                        <div>
+                            <label for="vitals-normal-min">Normal Minimum</label>
+                            <input id="vitals-normal-min" class="vitals-master-input" type="number" step="any"
+                                   @bind="currentField.normal_min" disabled="@isSaving" />
+                        </div>
+                        <div>
+                            <label for="vitals-normal-max">Normal Maximum</label>
+                            <input id="vitals-normal-max" class="vitals-master-input" type="number" step="any"
+                                   @bind="currentField.normal_max" disabled="@isSaving" />
+                        </div>
+                    </div>
+                    @if (isSubmitted && currentField.normal_min.HasValue && currentField.normal_max.HasValue &&
+                         currentField.normal_min.Value > currentField.normal_max.Value)
+                    {
+                        <div class="vitals-master-validation">Normal minimum cannot exceed normal maximum.</div>
+                    }
+                }
+
+                <label for="vitals-display-order">Display Order *</label>
+                <input id="vitals-display-order" class="vitals-master-input" type="number" min="1"
+                       @bind="currentField.display_order" disabled="@isSaving" />
+                @if (isSubmitted && currentField.display_order < 1)
+                {
+                    <div class="vitals-master-validation">Display order must be at least 1.</div>
+                }
+            </div>
+            <footer class="vitals-master-modal-footer">
+                @if (isEditMode && hasDeleteRight)
+                {
+                    <button type="button" class="vitals-master-delete" @onclick="() => DeleteFieldAsync(currentField)"
+                            disabled="@isSaving">Delete</button>
+                }
+                <span></span>
+                <button type="button" class="vitals-master-cancel" @onclick="CloseForm" disabled="@isSaving">Cancel</button>
+                @if ((!isEditMode && hasCreateRight) || (isEditMode && hasEditRight))
+                {
+                    <button type="button" class="vitals-master-save" @onclick="SaveFieldAsync" disabled="@isSaving">
+                        @(isSaving ? "Saving..." : "Save")
+                    </button>
+                }
+            </footer>
+        </section>
+    </div>
+}
+
+@code {
+    private readonly List<CustomVitalsModel.VitalsFieldModel> fields = new();
+    private CustomVitalsModel.VitalsFieldModel currentField = new();
+    private bool hasViewRight;
+    private bool hasCreateRight;
+    private bool hasEditRight;
+    private bool hasDeleteRight;
+    private bool isInitialized;
+    private bool isSaving;
+    private bool showForm;
+    private bool isEditMode;
+    private bool isSubmitted;
+    private string searchText = "";
+    private string? loadError;
+
+    private List<CustomVitalsModel.VitalsFieldModel> FilteredFields => fields
+        .Where(item => !item.isdeleted)
+        .Where(item => string.IsNullOrWhiteSpace(searchText) ||
+                       item.field_name.Contains(searchText, StringComparison.OrdinalIgnoreCase) ||
+                       item.data_type.Contains(searchText, StringComparison.OrdinalIgnoreCase))
+        .OrderBy(item => item.display_order)
+        .ThenBy(item => item.field_name)
+        .ToList();
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        try
+        {
+            if (!RoleService.IsPermissionsLoaded &&
+                !UserPermissionHelper.IsAdmin(null, TenantState) &&
+                TenantState.UserCode > 0)
+            {
+                var permissions = await SessionStorage.GetAsync<List<RolePermissionItem>>("UserRolePermissions");
+                if (permissions.Success && permissions.Value?.Count > 0)
+                {
+                    RoleService.SetUserPermissions(permissions.Value);
+                }
+                else
+                {
+                    await RoleService.LoadUserPermissionsAsync(TenantState.UserCode, TenantState.TenantCode);
+                }
+            }
+
+            var isAdmin = await UserPermissionHelper.IsAdminAsync(null, TenantState, SessionStorage);
+            hasViewRight = isAdmin ||
+                           RoleService.HasAction("Doctor Portal", "Vitals Master", "View") ||
+                           RoleService.HasRight("Doctor Portal", "Vitals Master");
+            hasCreateRight = isAdmin ||
+                             RoleService.HasAction("Doctor Portal", "Vitals Master", "Create");
+            hasEditRight = isAdmin ||
+                           RoleService.HasAction("Doctor Portal", "Vitals Master", "Edit");
+            hasDeleteRight = isAdmin ||
+                             RoleService.HasAction("Doctor Portal", "Vitals Master", "Delete");
+
+            if (!hasViewRight)
+            {
+                ToastService.ShowError("You do not have permission to access Vitals Master.");
+                NavigationManager.NavigateTo("/home");
+                return;
+            }
+
+            await LoadFieldsAsync();
+        }
+        catch (Exception ex)
+        {
+            loadError = $"Unable to initialize Vitals Master: {ex.Message}";
+            ToastService.ShowError(loadError);
+            isInitialized = true;
+        }
+
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task LoadFieldsAsync()
+    {
+        try
+        {
+            var tenantCode = GetLoginTenantCode();
+            using var client = ClientFactory.CreateClient("DoctorApi");
+            CustomVitalsEntrySection.ApplyTenantHeaders(client, tenantCode);
+            using var response = await client.GetAsync("api/CustomVitals/fields");
+            var responseBody = await response.Content.ReadAsStringAsync();
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new HttpRequestException(
+                    $"Loading vitals fields failed ({(int)response.StatusCode}): {Truncate(responseBody)}");
+            }
+
+            using var document = JsonDocument.Parse(responseBody);
+            var listElement = FindArray(document.RootElement);
+            var loadedFields = JsonSerializer.Deserialize<List<CustomVitalsModel.VitalsFieldModel>>(
+                listElement.GetRawText(),
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            if (loadedFields is null)
+            {
+                throw new JsonException("The vitals fields response did not contain a valid field list.");
+            }
+
+            fields.Clear();
+            fields.AddRange(loadedFields);
+            CustomVitalsEntrySection.CacheFields(tenantCode, loadedFields);
+            loadError = null;
+        }
+        catch (Exception ex)
+        {
+            loadError = $"Unable to load vitals fields: {ex.Message}";
+            ToastService.ShowError(loadError);
+        }
+        finally
+        {
+            isInitialized = true;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private static JsonElement FindArray(JsonElement element)
+    {
+        if (element.ValueKind == JsonValueKind.Array)
+        {
+            return element;
+        }
+
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var name in new[] { "data", "fields", "items", "result" })
+            {
+                if (TryGetPropertyIgnoreCase(element, name, out var nested))
+                {
+                    return FindArray(nested);
+                }
+            }
+        }
+
+        throw new JsonException("The vitals fields response must contain an array.");
+    }
+
+    private static bool TryGetPropertyIgnoreCase(JsonElement element, string name, out JsonElement value)
+    {
+        foreach (var property in element.EnumerateObject())
+        {
+            if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
+            {
+                value = property.Value;
+                return true;
+            }
+        }
+
+        value = default;
+        return false;
+    }
+
+    private void OpenCreateForm()
+    {
+        currentField = new CustomVitalsModel.VitalsFieldModel
+        {
+            data_type = "NUMBER",
+            display_order = fields.Count == 0 ? 1 : fields.Max(field => field.display_order) + 1
+        };
+        isEditMode = false;
+        isSubmitted = false;
+        showForm = true;
+    }
+
+    private void OpenEditForm(CustomVitalsModel.VitalsFieldModel field)
+    {
+        currentField = new CustomVitalsModel.VitalsFieldModel
+        {
+            field_id = field.field_id,
+            field_name = field.field_name,
+            data_type = field.data_type,
+            normal_min = field.normal_min,
+            normal_max = field.normal_max,
+            display_order = field.display_order,
+            tenant_code = field.tenant_code,
+            isdeleted = field.isdeleted,
+            created_at = field.created_at,
+            updated_at = field.updated_at
+        };
+        isEditMode = true;
+        isSubmitted = false;
+        showForm = true;
+    }
+
+    private void OnDataTypeChanged(ChangeEventArgs args)
+    {
+        currentField.data_type = args.Value?.ToString() ?? "NUMBER";
+        if (currentField.data_type != "NUMBER")
+        {
+            currentField.normal_min = null;
+            currentField.normal_max = null;
+        }
+    }
+
+    private async Task SaveFieldAsync()
+    {
+        isSubmitted = true;
+        currentField.field_name = currentField.field_name.Trim();
+
+        if (string.IsNullOrWhiteSpace(currentField.field_name) ||
+            currentField.display_order < 1 ||
+            (currentField.normal_min.HasValue && currentField.normal_max.HasValue &&
+             currentField.normal_min.Value > currentField.normal_max.Value))
+        {
+            return;
+        }
+
+        isSaving = true;
+        try
+        {
+            var tenantCode = GetLoginTenantCode();
+            var request = new
+            {
+                field_id = currentField.field_id,
+                field_name = currentField.field_name,
+                data_type = currentField.data_type,
+                normal_min = currentField.normal_min,
+                normal_max = currentField.normal_max,
+                display_order = currentField.display_order
+            };
+
+            using var client = ClientFactory.CreateClient("DoctorApi");
+            CustomVitalsEntrySection.ApplyTenantHeaders(client, tenantCode);
+            using var response = await client.PostAsJsonAsync("api/CustomVitals/field/save", request);
+            var responseBody = await response.Content.ReadAsStringAsync();
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new HttpRequestException(
+                    $"Saving the vitals field failed ({(int)response.StatusCode}): {Truncate(responseBody)}");
+            }
+
+            ToastService.ShowSuccess(isEditMode ? "Vitals field updated." : "Vitals field created.");
+            showForm = false;
+            CustomVitalsEntrySection.InvalidateFieldCache(tenantCode);
+            await LoadFieldsAsync();
+        }
+        catch (Exception ex)
+        {
+            ToastService.ShowError($"Unable to save vitals field: {ex.Message}");
+        }
+        finally
+        {
+            isSaving = false;
+        }
+    }
+
+    private async Task DeleteFieldAsync(CustomVitalsModel.VitalsFieldModel field)
+    {
+        var confirmed = await JSRuntime.InvokeAsync<bool>(
+            "confirm",
+            $"Delete the vitals field '{field.field_name}'?");
+        if (!confirmed)
+        {
+            return;
+        }
+
+        isSaving = true;
+        try
+        {
+            var tenantCode = GetLoginTenantCode();
+            using var client = ClientFactory.CreateClient("DoctorApi");
+            CustomVitalsEntrySection.ApplyTenantHeaders(client, tenantCode);
+            using var response = await client.PostAsJsonAsync(
+                "api/CustomVitals/field/delete",
+                new CustomVitalsModel.DeleteFieldRequest { field_id = field.field_id });
+            var responseBody = await response.Content.ReadAsStringAsync();
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new HttpRequestException(
+                    $"Deleting the vitals field failed ({(int)response.StatusCode}): {Truncate(responseBody)}");
+            }
+
+            ToastService.ShowSuccess("Vitals field deleted.");
+            showForm = false;
+            CustomVitalsEntrySection.InvalidateFieldCache(tenantCode);
+            await LoadFieldsAsync();
+        }
+        catch (Exception ex)
+        {
+            ToastService.ShowError($"Unable to delete vitals field: {ex.Message}");
+        }
+        finally
+        {
+            isSaving = false;
+        }
+    }
+
+    private string GetLoginTenantCode() =>
+        !string.IsNullOrWhiteSpace(TenantState?.TenantCode)
+            ? TenantState.TenantCode.Trim()
+            : throw new InvalidOperationException("The login tenant code is not available.");
+
+    private void CloseForm()
+    {
+        if (isSaving)
+        {
+            return;
+        }
+
+        showForm = false;
+        isSubmitted = false;
+    }
+
+    private static string FormatNormalRange(CustomVitalsModel.VitalsFieldModel field)
+    {
+        if (field.normal_min is null && field.normal_max is null)
+        {
+            return "-";
+        }
+
+        return $"{field.normal_min?.ToString("0.##") ?? "-"} - {field.normal_max?.ToString("0.##") ?? "-"}";
+    }
+
+    private static string FormatDate(DateTime value) =>
+        value == DateTime.MinValue ? "-" : value.ToIndianTime().ToString("dd-MM-yyyy hh:mm tt");
+
+    private static string Truncate(string value) =>
+        string.IsNullOrWhiteSpace(value) ? "No error details were returned." :
+        value.Length <= 500 ? value : value.Substring(0, 500);
+}

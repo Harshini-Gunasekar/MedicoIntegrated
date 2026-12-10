@@ -1,0 +1,1006 @@
+@page "/bill-details"
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@using System.Net
+@using System.Text.Json
+@using Booking.Models
+@using Booking.Services
+@inject IHttpClientFactory HttpClientFactory
+@inject HmsBillingService BillingService
+@inject HmsDueCollectionService DueCollectionService
+@inject RoleMasterService RoleService
+@inject SharedComponents.Rcl.Services.TenantSessionState TenantState
+@inject Microsoft.AspNetCore.Components.Server.ProtectedBrowserStorage.ProtectedLocalStorage SessionStorage
+@inject NavigationManager NavigationManager
+
+<PageTitle>Bill Details - Medico Portal</PageTitle>
+
+<div class="bill-details-page">
+    @if (!accessChecked)
+    {
+        <div class="bd-empty">Checking access...</div>
+    }
+    else if (!hasViewRight)
+    {
+        <div class="bd-empty">
+            <i class="bi bi-shield-lock"></i>
+            <h2>Access Restricted</h2>
+            <p>@(permissionError ?? "You do not have permission to view IP Bill Details.")</p>
+            <button type="button" class="btn btn-primary" @onclick='() => NavigationManager.NavigateTo("/home")'>Return to Home</button>
+        </div>
+    }
+    else
+    {
+        <header class="bd-header @(showDischarged ? "bd-header-discharged" : "bd-header-admitted")">
+            <div class="bd-title-group">
+                <div class="bd-title-icon"><i class="bi bi-receipt-cutoff"></i></div>
+                <div>
+                    <h1>Bill Details</h1>
+                </div>
+            </div>
+            <div class="bd-header-controls">
+                <div class="bd-tabs" role="tablist" aria-label="Admission status">
+                    <button type="button" class="@(showDischarged ? "" : "active")" @onclick="ShowAdmittedAsync">
+                        Admitted
+                    </button>
+                    <button type="button" class="@(showDischarged ? "active" : "")" @onclick="ShowDischargedAsync">
+                        Discharged
+                    </button>
+                </div>
+                <section class="bd-toolbar">
+                    @if (showDischarged)
+                    {
+                        <div class="bd-date-filter">
+                            <label for="bill-from-date">From date</label>
+                            <input id="bill-from-date" class="form-control" type="date" @bind="fromDate" />
+                        </div>
+                        <div class="bd-date-filter">
+                            <label for="bill-to-date">To date</label>
+                            <input id="bill-to-date" class="form-control" type="date" @bind="toDate" />
+                        </div>
+                    }
+                    <div class="bd-search">
+                        <label for="bill-patient-search">Search patient</label>
+                        <input id="bill-patient-search" class="form-control" value="@searchText" @oninput="OnSearchInput"
+                               @onkeydown="HandleSearchKeyDown" placeholder="Name, IP number or mobile" />
+                    </div>
+                    <button type="button" class="btn btn-primary bd-search-button" @onclick="SearchAsync" disabled="@isLoading">
+                        <i class="bi bi-search"></i> Search
+                    </button>
+                    <button type="button" class="btn bd-refresh-button" @onclick="RefreshCurrentTab" disabled="@isLoading" title="Refresh patient list">
+                        <i class="bi bi-arrow-clockwise"></i><span>Refresh</span>
+                    </button>
+                </section>
+            </div>
+        </header>
+
+        @if (!string.IsNullOrWhiteSpace(errorMessage))
+        {
+            <div class="alert alert-danger" role="alert">
+                <i class="bi bi-exclamation-triangle-fill me-1"></i> @errorMessage
+            </div>
+        }
+
+        @if (showDischarged)
+        {
+            <section class="bd-summary-grid" aria-label="Discharged patient totals">
+                <div class="bd-summary-card bd-summary-patients">
+                    <div class="bd-summary-copy"><span>Patients</span><strong>@dischargedTotalCount</strong></div>
+                    <div class="bd-summary-icon"><i class="bi bi-people-fill"></i></div>
+                </div>
+                <div class="bd-summary-card bd-summary-billed">
+                    <div class="bd-summary-copy"><span>Bill amount on this page</span><strong>@FormatMoney(dischargedAdmissions.Sum(x => x.bill_amount))</strong></div>
+                    <div class="bd-summary-icon"><i class="bi bi-receipt"></i></div>
+                </div>
+                <div class="bd-summary-card bd-summary-due">
+                    <div class="bd-summary-copy"><span>Due amount on this page</span><strong>@FormatMoney(dischargedAdmissions.Sum(x => x.due_amount))</strong></div>
+                    <div class="bd-summary-icon"><i class="bi bi-exclamation-circle-fill"></i></div>
+                </div>
+                <div class="bd-summary-card bd-summary-advance">
+                    <div class="bd-summary-copy"><span>Advance deposited on this page</span><strong>@FormatMoney(dischargedAdmissions.Sum(x => x.advance_deposited))</strong></div>
+                    <div class="bd-summary-icon"><i class="bi bi-safe2-fill"></i></div>
+                </div>
+            </section>
+        }
+        else
+        {
+            <section class="bd-summary-grid" aria-label="Admitted patient totals">
+                <div class="bd-summary-card bd-summary-patients">
+                    <div class="bd-summary-copy"><span>Admitted patients</span><strong>@FilteredAdmitted.Count</strong></div>
+                    <div class="bd-summary-icon"><i class="bi bi-person-vcard-fill"></i></div>
+                </div>
+                <div class="bd-summary-card bd-summary-unbilled">
+                    <div class="bd-summary-copy"><span>Unbilled amount</span><strong>@FormatMoney(FilteredAdmitted.Sum(x => x.unbilled_amount))</strong></div>
+                    <div class="bd-summary-icon"><i class="bi bi-file-earmark-text-fill"></i></div>
+                </div>
+                <div class="bd-summary-card bd-summary-advance">
+                    <div class="bd-summary-copy"><span>Advance balance</span><strong>@FormatMoney(FilteredAdmitted.Sum(x => x.advance_balance))</strong></div>
+                    <div class="bd-summary-icon"><i class="bi bi-wallet2"></i></div>
+                </div>
+            </section>
+        }
+
+        <section class="bd-table-wrap">
+            @if (isLoading)
+            {
+                <div class="bd-empty"><span class="spinner-border spinner-border-sm me-2"></span>Loading bill details...</div>
+            }
+            else if (!showDischarged)
+            {
+                @if (FilteredAdmitted.Count == 0)
+                {
+                    <div class="bd-empty">No admitted patients found.</div>
+                }
+                else
+                {
+                    <div class="table-responsive bd-table-scroll bd-admitted-scroll">
+                        <table class="table table-hover align-middle bd-table bd-admitted-table">
+                            <thead>
+                                <tr>
+                                    <th>IP No.</th>
+                                    <th>Patient</th>
+                                    <th>Doctor</th>
+                                    <th>Admitted</th>
+                                    <th>Bed / Ward</th>
+                                    <th class="bd-number">Unbilled</th>
+                                    <th class="bd-number">Advance balance</th>
+                                    <th class="bd-action-column"></th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var patient in PagedAdmitted)
+                                {
+                                    <tr>
+                                        <td class="text-nowrap fw-semibold">@Display(patient.ip_no)</td>
+                                        <td class="bd-patient-cell">
+                                            <span class="bd-patient-name">@Display(patient.patient_name)</span>
+                                            <span class="bd-patient-meta">@Display(patient.mobile)</span>
+                                        </td>
+                                        <td class="bd-doctor-cell" title="@patient.doctor_name">@Display(patient.doctor_name)</td>
+                                        <td class="text-nowrap">@patient.admitdate.ToString("dd MMM yyyy hh:mm tt")</td>
+                                        <td class="bd-bed-cell" title="@($"{patient.bedname} / {patient.ward_name}")">@Display(patient.bedname) <span class="bd-bed-separator">/</span> @Display(patient.ward_name)</td>
+                                        <td class="bd-number">@FormatMoney(patient.unbilled_amount)</td>
+                                        <td class="bd-number">@FormatMoney(patient.advance_balance)</td>
+                                        <td class="bd-action-column">
+                                            <button type="button" class="btn bd-view-button" title="View bills for @patient.ip_no" @onclick="() => ViewAdmittedDetailsAsync(patient)">
+                                                <i class="bi bi-eye"></i> View bills
+                                            </button>
+                                        </td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                    <div class="bd-pagination">
+                        <span>Showing @(((admittedPage - 1) * pageSize) + 1) to @Math.Min(admittedPage * pageSize, FilteredAdmitted.Count) of @FilteredAdmitted.Count patients</span>
+                        <div class="bd-pagination-controls" aria-label="Admitted patients pages">
+                            <button type="button" class="bd-page-arrow" title="Previous page" @onclick="() => ChangeAdmittedPage(admittedPage - 1)" disabled="@(isLoading || admittedPage <= 1)">
+                                <i class="bi bi-chevron-left"></i>
+                            </button>
+                            @foreach (var pageNumber in GetAdmittedPageNumbers())
+                            {
+                                <button type="button" class="bd-page-number @(admittedPage == pageNumber ? "active" : "")"
+                                        aria-current="@(admittedPage == pageNumber ? "page" : null)"
+                                        @onclick="() => ChangeAdmittedPage(pageNumber)"
+                                        disabled="@(isLoading || admittedPage == pageNumber)">
+                                    @pageNumber
+                                </button>
+                            }
+                            <button type="button" class="bd-page-arrow" title="Next page" @onclick="() => ChangeAdmittedPage(admittedPage + 1)" disabled="@(isLoading || admittedPage >= AdmittedPageCount)">
+                                <i class="bi bi-chevron-right"></i>
+                            </button>
+                        </div>
+                    </div>
+                }
+            }
+            else if (dischargedAdmissions.Count == 0)
+            {
+                <div class="bd-empty">No discharged patients found for the selected filters.</div>
+            }
+            else
+            {
+                <div class="table-responsive bd-table-scroll bd-discharged-scroll">
+                    <table class="table table-hover align-middle bd-table bd-discharged-table">
+                        <thead>
+                            <tr>
+                                <th>IP No.</th>
+                                <th>Patient</th>
+                                <th>Doctor</th>
+                                <th>Discharged</th>
+                                <th>Bills</th>
+                                <th class="bd-number">Bill amount</th>
+                                <th class="bd-number">Paid</th>
+                                <th class="bd-number">Due</th>
+                                <th class="bd-number">Unbilled</th>
+                                <th class="bd-number">Advance deposited</th>
+                                <th class="bd-number">Advance used</th>
+                                <th class="bd-number">Refunded</th>
+                                <th class="bd-number">Advance balance</th>
+                                <th class="bd-action-column"></th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var patient in dischargedAdmissions)
+                            {
+                                <tr>
+                                    <td class="text-nowrap fw-semibold">@Display(patient.ip_no)</td>
+                                    <td class="bd-patient-cell">
+                                        <span class="bd-patient-name">@Display(patient.patient_name)</span>
+                                        <span class="bd-patient-meta">@Display(patient.mobile)</span>
+                                    </td>
+                                    <td class="bd-doctor-cell" title="@patient.doctor_name">@Display(patient.doctor_name)</td>
+                                    <td class="text-nowrap">@(patient.dischargedate?.ToString("dd MMM yyyy hh:mm tt") ?? "—")</td>
+                                    <td>@patient.bill_count</td>
+                                    <td class="bd-number">@FormatMoney(patient.bill_amount)</td>
+                                    <td class="bd-number">@FormatMoney(patient.paid_amount)</td>
+                                    <td class="bd-number">@FormatMoney(patient.due_amount)</td>
+                                    <td class="bd-number">@FormatMoney(patient.unbilled_amount)</td>
+                                    <td class="bd-number">@FormatMoney(patient.advance_deposited)</td>
+                                    <td class="bd-number">@FormatMoney(patient.advance_used)</td>
+                                    <td class="bd-number">@FormatMoney(patient.advance_refunded)</td>
+                                    <td class="bd-number">@FormatMoney(patient.advance_balance)</td>
+                                    <td class="bd-action-column">
+                                        <button type="button" class="btn bd-view-button" title="View bills for @patient.ip_no" @onclick="() => ViewDischargedDetailsAsync(patient)">
+                                            <i class="bi bi-eye"></i> View bills
+                                        </button>
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+                <div class="bd-pagination">
+                    <span>Showing @(((dischargedPage - 1) * pageSize) + 1) to @Math.Min(dischargedPage * pageSize, dischargedTotalCount) of @dischargedTotalCount patients</span>
+                    <div class="bd-pagination-controls" aria-label="Discharged patients pages">
+                        <button type="button" class="bd-page-arrow" title="Previous page" @onclick="() => ChangeDischargedPageAsync(dischargedPage - 1)" disabled="@(isLoading || dischargedPage <= 1)">
+                            <i class="bi bi-chevron-left"></i>
+                        </button>
+                        @foreach (var pageNumber in GetDischargedPageNumbers())
+                        {
+                            <button type="button" class="bd-page-number @(dischargedPage == pageNumber ? "active" : "")"
+                                    aria-current="@(dischargedPage == pageNumber ? "page" : null)"
+                                    @onclick="() => ChangeDischargedPageAsync(pageNumber)"
+                                    disabled="@(isLoading || dischargedPage == pageNumber)">
+                                @pageNumber
+                            </button>
+                        }
+                        <button type="button" class="bd-page-arrow" title="Next page" @onclick="() => ChangeDischargedPageAsync(dischargedPage + 1)" disabled="@(isLoading || dischargedPage >= DischargedPageCount)">
+                            <i class="bi bi-chevron-right"></i>
+                        </button>
+                    </div>
+                </div>
+            }
+        </section>
+    }
+</div>
+
+@if (showDetails)
+{
+    <div class="bd-modal-backdrop">
+        <section class="bd-modal" role="dialog" aria-modal="true" aria-labelledby="bd-details-title">
+            <header class="bd-modal-header">
+                <div>
+                    <h2 id="bd-details-title">Billing details</h2>
+                    <p>@selectedPatientName <span class="text-muted">(@Display(selectedIpNo))</span></p>
+                </div>
+                <button type="button" class="bd-modal-close" aria-label="Close billing details" title="Close" @onclick="CloseDetails">
+                    <i class="bi bi-x-lg"></i>
+                </button>
+            </header>
+            @if (selectedAdmitted != null)
+            {
+                <div class="bd-detail-summary">
+                    <div><span>Unbilled</span><strong>@FormatMoney(selectedAdmitted.unbilled_amount)</strong></div>
+                    <div><span>Advance balance</span><strong>@FormatMoney(selectedAdmitted.advance_balance)</strong></div>
+                    <div><span>Admission date</span><strong>@selectedAdmitted.admitdate.ToString("dd MMM yyyy hh:mm tt")</strong></div>
+                </div>
+            }
+            else if (selectedDischarged != null)
+            {
+                <div class="bd-detail-summary">
+                    <div><span>Bill amount</span><strong>@FormatMoney(selectedDischarged.bill_amount)</strong></div>
+                    <div><span>Paid</span><strong>@FormatMoney(selectedDischarged.paid_amount)</strong></div>
+                    <div><span>Due</span><strong>@FormatMoney(selectedDischarged.due_amount)</strong></div>
+                    <div><span>Unbilled</span><strong>@FormatMoney(selectedDischarged.unbilled_amount)</strong></div>
+                    <div><span>Advance deposited</span><strong>@FormatMoney(selectedDischarged.advance_deposited)</strong></div>
+                    <div><span>Advance used</span><strong>@FormatMoney(selectedDischarged.advance_used)</strong></div>
+                    <div><span>Advance refunded</span><strong>@FormatMoney(selectedDischarged.advance_refunded)</strong></div>
+                    <div><span>Advance balance</span><strong>@FormatMoney(selectedDischarged.advance_balance)</strong></div>
+                </div>
+            }
+
+            @if (detailsLoading)
+            {
+                <div class="bd-empty"><span class="spinner-border spinner-border-sm me-2"></span>Loading bill line items...</div>
+            }
+            else if (!string.IsNullOrWhiteSpace(detailsError))
+            {
+                <div class="alert alert-warning">@detailsError</div>
+            }
+            else if (selectedBilling?.ip == null)
+            {
+                <div class="bd-empty">No inpatient billing details were returned for this admission.</div>
+            }
+            else
+            {
+                <div class="bd-detail-totals">
+                    <span>Billed total: <strong>@FormatMoney((double)selectedBilling.ip.billed_total)</strong></span>
+                    <span>Unbilled total: <strong>@FormatMoney((double)selectedBilling.ip.unbilled_total)</strong></span>
+                </div>
+                <h3>Billed items</h3>
+                @if (selectedBilling.ip.billed_items == null || selectedBilling.ip.billed_items.Count == 0)
+                {
+                    <div class="bd-no-items">No billed line items.</div>
+                }
+                else
+                {
+                    <div class="table-responsive bd-detail-table-scroll">
+                        <table class="table table-sm align-middle bd-line-items-table bd-billed-items-table">
+                            <thead><tr><th>Bill No.</th><th>Date</th><th>Particulars</th><th class="bd-number">Qty</th><th class="bd-number">Amount</th><th class="bd-status-cell">Status</th></tr></thead>
+                            <tbody>
+                                @foreach (var item in selectedBilling.ip.billed_items)
+                                {
+                                    <tr>
+                                        <td class="text-nowrap">@Display(item.billno)</td>
+                                        <td class="text-nowrap">@(item.billeddate?.ToString("dd MMM yyyy") ?? item.chargedate?.ToString("dd MMM yyyy") ?? "—")</td>
+                                        <td>@Display(item.particulars ?? item.entrytype)</td>
+                                        <td class="bd-number">@(item.billedquantity ?? item.quantity ?? 0)</td>
+                                        <td class="bd-number">@FormatMoney((double)(item.billedamount ?? item.amount ?? 0))</td>
+                                        <td class="bd-status-cell">
+                                            <span class="bd-status-badge @(item.paid_status == true ? "bd-status-paid" : item.paid_status == false ? "bd-status-due" : "")">
+                                                @(item.paid_status == true ? "Paid" : item.paid_status == false ? "Due" : "—")
+                                            </span>
+                                        </td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+                <h3>Unbilled items</h3>
+                @if (selectedBilling.ip.unbilled_items == null || selectedBilling.ip.unbilled_items.Count == 0)
+                {
+                    <div class="bd-no-items">No unbilled line items.</div>
+                }
+                else
+                {
+                    <div class="table-responsive bd-detail-table-scroll">
+                        <table class="table table-sm align-middle bd-line-items-table bd-unbilled-items-table">
+                            <thead><tr><th>Charge date</th><th>Particulars</th><th class="bd-number">Qty</th><th class="bd-number">Rate</th><th class="bd-number">Amount</th></tr></thead>
+                            <tbody>
+                                @foreach (var item in selectedBilling.ip.unbilled_items)
+                                {
+                                    <tr>
+                                        <td class="text-nowrap">@(item.chargedate?.ToString("dd MMM yyyy") ?? "—")</td>
+                                        <td>@Display(item.particulars ?? item.entrytype)</td>
+                                        <td class="bd-number">@(item.quantity ?? 0)</td>
+                                        <td class="bd-number">@FormatMoney((double)(item.rate ?? 0))</td>
+                                        <td class="bd-number">@FormatMoney((double)(item.amount ?? 0))</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+            }
+            <h3>Patient-wide advance ledger</h3>
+            <p class="text-muted small">Advance totals and transactions below are patient-level and may include other visits.</p>
+            @if (detailsLoading)
+            {
+                <div class="bd-empty"><span class="spinner-border spinner-border-sm me-2"></span>Loading advance transactions...</div>
+            }
+            else if (selectedAdvanceSummary == null)
+            {
+                <div class="bd-no-items">No advance ledger details were returned.</div>
+            }
+            else
+            {
+                <div class="bd-detail-summary">
+                    <div><span>Deposited</span><strong>@FormatMoney(selectedAdvanceSummary.total_advance_deposited)</strong></div>
+                    <div><span>Used</span><strong>@FormatMoney(selectedAdvanceSummary.total_advance_used)</strong></div>
+                    <div><span>Refunded</span><strong>@FormatMoney(selectedAdvanceSummary.total_advance_refunded)</strong></div>
+                    <div><span>Available balance</span><strong>@FormatMoney(selectedAdvanceSummary.available_balance)</strong></div>
+                </div>
+                @if (selectedAdvanceSummary.ledger.Count == 0)
+                {
+                    <div class="bd-no-items">No advance transactions.</div>
+                }
+                else
+                {
+                    <div class="table-responsive bd-detail-table-scroll">
+                        <table class="table table-sm align-middle bd-line-items-table bd-advance-ledger-table">
+                            <thead><tr><th>Date</th><th>Receipt No.</th><th>Bill No.</th><th>Transaction</th><th class="bd-number">Amount</th></tr></thead>
+                            <tbody>
+                                @foreach (var entry in selectedAdvanceSummary.ledger)
+                                {
+                                    <tr>
+                                        <td class="text-nowrap">@(entry.receiptdate?.ToString("dd MMM yyyy hh:mm tt") ?? "—")</td>
+                                        <td>@Display(entry.receiptsnoprint)</td>
+                                        <td>@Display(entry.bill_no)</td>
+                                        <td>@Display(entry.transaction_type)</td>
+                                        <td class="bd-number">@FormatMoney(entry.receiptamount)</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+            }
+        </section>
+    </div>
+}
+
+<style>
+    .bill-details-page { display: flex; flex-direction: column; width: 100%; height: 100%; min-height: 0; max-width: none; margin: 0; padding: .25rem .35rem .4rem; overflow: hidden; color: #172033; background: #f5f9fc; }
+    .bd-header { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: .8rem; flex: 0 0 auto; padding: .5rem .7rem; margin-bottom: .55rem; background: linear-gradient(115deg, #fff 20%, #eef8fc 100%); border: 1px solid #dceaf2; border-radius: 10px; box-shadow: 0 2px 8px rgba(31, 57, 91, .04); }
+    .bd-header-discharged { grid-template-columns: minmax(140px, auto) minmax(0, 1fr); gap: .75rem; }
+    .bd-title-group { display: flex; align-items: center; gap: 1rem; min-width: 0; }
+    .bd-title-icon { display: grid; place-items: center; flex: 0 0 40px; width: 40px; height: 40px; border-radius: 10px; color: #fff; background: linear-gradient(145deg, #0795c7, #0676a7); box-shadow: 0 4px 10px rgba(7, 126, 177, .2); font-size: 1.1rem; }
+    .bd-eyebrow { display: block; margin-bottom: .15rem; color: #087ead; font-size: .64rem; font-weight: 800; letter-spacing: .11em; }
+    .bd-header h1 { margin: 0; color: #153247; font-size: 1.25rem; font-weight: 750; letter-spacing: -.025em; white-space: nowrap; }
+    .bd-header-controls { display: flex; align-items: center; justify-content: flex-end; gap: .55rem; min-width: 0; }
+    .bd-refresh-button { display: inline-flex; align-items: center; justify-content: center; gap: .4rem; flex: 0 0 auto; min-height: 37px; padding: .4rem .65rem; color: #087ead; background: #fff; border: 1px solid #cfe2ec; border-radius: 7px; font-size: .78rem; font-weight: 650; white-space: nowrap; }
+    .bd-refresh-button:hover { color: #fff; background: #087ead; border-color: #087ead; }
+    .bd-tabs { display: flex; gap: .2rem; flex: 0 0 auto; width: fit-content; max-width: 100%; padding: .2rem; margin: 0; background: #eaf3f7; border: 1px solid #d7e8ef; border-radius: 8px; }
+    .bd-tabs button { border: 0; border-radius: 6px; background: transparent; padding: .5rem .65rem; color: #506b7b; font-size: .77rem; font-weight: 650; white-space: nowrap; transition: background .15s ease, color .15s ease, box-shadow .15s ease; }
+    .bd-tabs button:hover { color: #087ead; }
+    .bd-tabs button.active { color: #fff; background: #0785b5; box-shadow: 0 2px 6px rgba(7, 126, 177, .2); }
+    .bd-toolbar { display: flex; align-items: end; gap: .45rem; flex: 1 1 auto; min-width: 0; padding: 0; margin: 0; background: transparent; border: 0; box-shadow: none; flex-wrap: nowrap; }
+    .bd-toolbar label { display: block; margin-bottom: .25rem; color: #56647a; font-size: .69rem; font-weight: 700; white-space: nowrap; }
+    .bd-search { min-width: 150px; flex: 1 1 200px; }
+    .bd-date-filter { flex: 0 1 132px; width: 132px; min-width: 116px; }
+    .bd-toolbar .form-control { min-width: 0; min-height: 37px; padding: .35rem .55rem; color: #253b4b; border-color: #cfdee6; border-radius: 7px; background-color: #fff; font-size: .75rem; }
+    .bd-toolbar .form-control:focus { border-color: #0c8fbd; box-shadow: 0 0 0 .18rem rgba(12, 143, 189, .14); }
+    .bd-search-button { display: inline-flex; align-items: center; justify-content: center; gap: .35rem; min-height: 37px; flex: 0 0 auto; padding: .35rem .7rem; color: #fff; background: linear-gradient(135deg, #078cbd, #0879aa); border: 1px solid #0879aa; border-radius: 7px; box-shadow: 0 2px 5px rgba(7, 126, 177, .18); font-size: .77rem; font-weight: 700; white-space: nowrap; transition: background .15s ease, box-shadow .15s ease, transform .15s ease; }
+    .bd-search-button:hover:not(:disabled) { color: #fff; background: linear-gradient(135deg, #0679a6, #05658f); border-color: #05658f; box-shadow: 0 4px 9px rgba(7, 126, 177, .24); transform: translateY(-1px); }
+    .bd-search-button:disabled { opacity: .65; }
+    .bd-summary-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(205px, 1fr)); gap: .6rem; flex: 0 0 auto; margin-bottom: .6rem; }
+    .bd-summary-card { display: flex; align-items: center; justify-content: space-between; gap: .8rem; min-width: 0; min-height: 76px; padding: .65rem .8rem; background: #fff; border: 1px solid #dfeaf0; border-radius: 10px; box-shadow: 0 2px 8px rgba(31, 57, 91, .035); }
+    .bd-summary-copy { min-width: 0; }
+    .bd-summary-copy span { display: block; margin-bottom: .35rem; color: #6b7890; font-size: .76rem; font-weight: 600; }
+    .bd-summary-copy strong { display: block; overflow: hidden; color: #1e2b43; font-size: 1.12rem; font-weight: 750; font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
+    .bd-summary-icon { display: grid; place-items: center; flex: 0 0 38px; width: 38px; height: 38px; border-radius: 10px; color: #087ead; background: #e8f5fa; font-size: 1rem; }
+    .bd-summary-due .bd-summary-icon { color: #c04a50; background: #fff0ef; }
+    .bd-summary-unbilled .bd-summary-icon { color: #b16a1c; background: #fff5e8; }
+    .bd-summary-advance .bd-summary-icon { color: #20816d; background: #e8f7f2; }
+    .bd-table-wrap { display: flex; flex: 1 1 0; flex-direction: column; min-height: 0; overflow: hidden; background: #fff; border: 1px solid #dce8ee; border-radius: 10px; box-shadow: 0 2px 9px rgba(31, 57, 91, .035); }
+    .bd-table-scroll { flex: 1 1 0; width: 100%; min-height: 0; overflow: auto !important; overscroll-behavior: contain; scrollbar-color: #9eb8c7 #edf4f7; scrollbar-width: thin; }
+    .bd-admitted-scroll, .bd-discharged-scroll { max-height: none; }
+    .bd-table-scroll .bd-table thead th { position: sticky; top: 0; z-index: 2; }
+    .bd-table { min-width: 100%; margin-bottom: 0; border-collapse: separate; border-spacing: 0; }
+    .bd-table thead th { padding: .62rem .72rem; color: #fff; background: #0785b5; border-color: #0878a6; font-size: .71rem; font-weight: 750; letter-spacing: .025em; white-space: nowrap; }
+    .bd-table tbody td { padding: .62rem .72rem; color: #344b5a; border-color: #e5eef3; font-size: .79rem; vertical-align: middle; }
+    .bd-table tbody tr:last-child td { border-bottom: 0; }
+    .bd-table tbody tr:nth-child(even) td { background: #f5fafc; }
+    .bd-table tbody tr:hover td { background: #e8f5fa; }
+    .bd-admitted-table { min-width: 1120px; }
+    .bd-discharged-table { min-width: 1640px; }
+    .bd-patient-cell { width: 190px; min-width: 170px; }
+    .bd-patient-name { display: block; max-width: 210px; overflow: hidden; color: #24324a; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
+    .bd-patient-meta { display: block; margin-top: .18rem; color: #8792a4; font-size: .72rem; }
+    .bd-doctor-cell { max-width: 205px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .bd-bed-cell { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .bd-bed-separator { padding: 0 .15rem; color: #9aa5b5; }
+    .bd-number { text-align: right !important; font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .bd-action-column { min-width: 124px; text-align: center; }
+    .bd-view-button { padding: .35rem .58rem; color: #087ead; background: #edf8fc; border: 1px solid #cde8f2; border-radius: 6px; font-size: .73rem; font-weight: 700; white-space: nowrap; }
+    .bd-view-button:hover { color: #fff; background: #087ead; border-color: #087ead; }
+    .bd-view-button i { margin-right: .25rem; }
+    .bd-empty { padding: 2.5rem 1rem; color: #718096; text-align: center; }
+    .bd-empty > i { display: block; margin-bottom: .6rem; color: #94a3b8; font-size: 2.4rem; }
+    .bd-empty h2 { color: #1e293b; }
+    .bd-pagination { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .8rem 1rem; color: #6b7890; border-top: 1px solid #e7ecf3; font-size: .82rem; }
+    .bd-pagination > div { display: flex; gap: .5rem; }
+    .bd-modal-backdrop { position: fixed; inset: 0; z-index: 1050; display: flex; justify-content: center; align-items: center; padding: 1rem; background: rgba(15, 23, 42, .55); }
+    .bd-modal { width: min(1120px, 100%); max-height: 92vh; overflow-y: auto; padding: 1.35rem; background: #fff; border: 1px solid rgba(255,255,255,.55); border-radius: 16px; box-shadow: 0 24px 60px rgba(15, 23, 42, .28); }
+    .bd-modal-header { position: sticky; top: -1.35rem; z-index: 3; display: flex; align-items: flex-start; justify-content: space-between; padding: 1rem 0 .85rem; margin: -1.35rem 0 1rem; background: #fff; border-bottom: 1px solid #e5eaf2; }
+    .bd-modal-header h2 { margin: 0; color: #1d2b45; font-size: 1.25rem; font-weight: 750; }
+    .bd-modal-header p { margin: .25rem 0 0; color: #66748b; }
+    .bd-modal-close { display: grid; place-items: center; flex: 0 0 36px; width: 36px; height: 36px; padding: 0; color: #526178; background: #f1f4f8; border: 1px solid #e0e6ef; border-radius: 50%; font-size: .9rem; transition: color .15s ease, background .15s ease, transform .15s ease; }
+    .bd-modal-close:hover { color: #fff; background: #4054c5; border-color: #4054c5; transform: rotate(90deg); }
+    .bd-detail-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: .65rem; margin-bottom: 1rem; }
+    .bd-detail-summary > div { padding: .7rem .8rem; background: #f7f9fc; border: 1px solid #e9eef5; border-radius: 9px; }
+    .bd-detail-summary span { display: block; margin-bottom: .3rem; color: #728096; font-size: .74rem; }
+    .bd-detail-summary strong { color: #263650; font-size: .9rem; font-variant-numeric: tabular-nums; }
+    .bd-detail-totals { display: flex; flex-wrap: wrap; gap: 1.5rem; padding: .8rem 1rem; margin-bottom: 1rem; color: #087ead; background: #eaf6fa; border: 1px solid #d5eaf2; border-radius: 9px; }
+    .bd-modal h3 { margin: 1.2rem 0 .6rem; color: #263650; font-size: .96rem; font-weight: 750; }
+    .bd-modal .table { font-size: .82rem; }
+    .bd-modal .table thead th { color: #fff; background: #0785b5; border-color: #0878a6; font-size: .74rem; white-space: nowrap; }
+    .bd-detail-table-scroll { max-height: 240px; overflow: auto !important; border: 1px solid #e6ebf2; border-radius: 9px; scrollbar-color: #b8c4d6 #f1f4f8; scrollbar-width: thin; }
+    .bd-line-items-table { width: 100%; min-width: 720px; margin: 0; }
+    .bd-line-items-table th, .bd-line-items-table td { padding: .65rem .75rem !important; white-space: nowrap; }
+    .bd-billed-items-table th:nth-child(3), .bd-billed-items-table td:nth-child(3),
+    .bd-unbilled-items-table th:nth-child(2), .bd-unbilled-items-table td:nth-child(2) { min-width: 230px; }
+    .bd-advance-ledger-table th:nth-child(4), .bd-advance-ledger-table td:nth-child(4) { min-width: 140px; }
+    .bd-status-cell { min-width: 76px; text-align: center !important; }
+    .bd-status-badge { display: inline-block; min-width: 48px; padding: .2rem .45rem; color: #64748b; background: #f1f5f9; border-radius: 999px; font-size: .7rem; font-weight: 700; text-align: center; }
+    .bd-status-paid { color: #177457; background: #e6f7ef; }
+    .bd-status-due { color: #b33a45; background: #fff0ef; }
+    .bd-no-items { padding: .65rem 0; color: #748196; font-size: .84rem; }
+    .bd-modal .alert { border-radius: 9px; }
+    @@media (max-width: 980px) {
+        .bd-header-admitted, .bd-header-discharged { grid-template-columns: minmax(0, 1fr); }
+        .bd-header-controls { justify-content: space-between; }
+    }
+    @@media (max-width: 700px) {
+        .bill-details-page { padding: .45rem .4rem .8rem; }
+        .bd-header { gap: .65rem; padding: .7rem; }
+        .bd-title-group { gap: .7rem; }
+        .bd-title-icon { flex-basis: 40px; width: 40px; height: 40px; border-radius: 11px; font-size: 1.05rem; }
+        .bd-header h1 { font-size: 1.2rem; }
+        .bd-header-controls { align-items: stretch; flex-direction: column; gap: .55rem; }
+        .bd-tabs { width: 100%; }
+        .bd-tabs button { flex: 1; padding: .55rem .4rem; font-size: .78rem; }
+        .bd-toolbar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: .55rem; }
+        .bd-search { grid-column: 1 / -1; min-width: 0; }
+        .bd-date-filter { width: auto; min-width: 0; }
+        .bd-search-button, .bd-refresh-button { width: 100%; }
+        .bd-summary-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .55rem; }
+        .bd-summary-card { min-height: 78px; padding: .7rem; }
+        .bd-summary-copy span { font-size: .68rem; }
+        .bd-summary-copy strong { font-size: .92rem; }
+        .bd-summary-icon { flex-basis: 34px; width: 34px; height: 34px; border-radius: 10px; font-size: .9rem; }
+        .bd-pagination { align-items: flex-start; flex-direction: column; }
+        .bd-modal { padding: 1rem; border-radius: 12px; }
+        .bd-modal-header { top: -1rem; margin-top: -1rem; }
+    }
+    @@media (max-width: 420px) {
+        .bd-summary-grid { grid-template-columns: 1fr; }
+        .bd-line-items-table { min-width: 640px; }
+    }
+.bill-details-page {
+    background: linear-gradient(120deg, #f7faff 0%, #edf3fb 100%);
+}
+.bd-title-icon { background: linear-gradient(145deg, #087bb5, #07547c); box-shadow: 0 4px 10px rgba(8, 123, 181, .2); }
+.bd-eyebrow, .bd-refresh-button { color: #087bb5; }
+.bd-refresh-button { border-color: #cbd9e8; }
+.bd-refresh-button:hover { color: #fff; background: #087bb5; border-color: #087bb5; }
+.bd-tabs button:hover { color: #087bb5; }
+.bd-tabs button.active { background: #087bb5; box-shadow: 0 2px 6px rgba(8, 123, 181, .2); }
+.bd-toolbar .form-control:focus { border-color: #087bb5; box-shadow: 0 0 0 .18rem rgba(8, 123, 181, .14); }
+.bd-search-button { background: linear-gradient(135deg, #087bb5, #07547c); border-color: #07547c; box-shadow: 0 2px 5px rgba(8, 123, 181, .18); }
+.bd-search-button:hover:not(:disabled) { background: linear-gradient(135deg, #066a9e, #064c70); border-color: #064c70; box-shadow: 0 4px 9px rgba(8, 123, 181, .24); }
+.bd-summary-icon { color: #087bb5; background: #e8f4fa; }
+.bd-table thead th,
+.bd-modal .table thead th { background: linear-gradient(90deg, #076a9f 0%, #087bb5 100%); border-color: #07547c; }
+.bd-table tbody tr:nth-child(even) td { background: #f5f9fd; }
+.bd-table tbody tr:hover td { background: #e9f4fb; }
+.bd-view-button { color: #087bb5; background: #edf7fc; border-color: #cbdfea; }
+.bd-view-button:hover { background: #087bb5; border-color: #087bb5; }
+.bd-modal-close:hover { background: #087bb5; border-color: #087bb5; }
+.bd-detail-totals { color: #087bb5; background: #edf7fc; border-color: #d3e8f2; }
+.bd-pagination {
+    min-height: 42px;
+    padding: .4rem .8rem;
+    border-top-color: #e2eaf2;
+    font-size: .76rem;
+}
+.bd-pagination-controls { align-items: center; gap: .3rem !important; }
+.bd-page-arrow, .bd-page-number {
+    display: inline-grid;
+    place-items: center;
+    min-width: 30px;
+    height: 30px;
+    padding: 0 .5rem;
+    color: #526b82;
+    background: #fff;
+    border: 1px solid #dce5ee;
+    border-radius: 7px;
+    font-size: .76rem;
+    font-weight: 650;
+    transition: color .15s ease, background .15s ease, border-color .15s ease;
+}
+.bd-page-arrow:hover:not(:disabled), .bd-page-number:hover:not(:disabled) {
+    color: #087bb5;
+    background: #edf7fc;
+    border-color: #b7d9e9;
+}
+.bd-page-number.active {
+    color: #fff;
+    background: #087bb5;
+    border-color: #087bb5;
+}
+.bd-page-arrow:disabled, .bd-page-number:disabled {
+    opacity: .6;
+    cursor: default;
+}
+.bd-tabs button.active,
+.bd-tabs button.active:hover { color: #fff; }
+.bd-header-controls { width: 100%; justify-content: space-between; }
+.bd-toolbar { width: auto; flex: 0 0 auto; justify-content: flex-end; }
+.bd-search { width: 320px; flex: 0 0 320px; min-width: 260px; max-width: 360px; }
+.bd-search .form-control { width: 100%; }
+.bd-date-filter { flex: 0 0 132px; }
+.bd-admitted-table { width: 100%; }
+.bd-table-scroll { overflow-x: auto !important; overflow-y: hidden !important; }
+@@media (max-width: 700px) {
+    .bd-toolbar { width: 100%; flex: 1 1 auto; }
+    .bd-search { width: 100%; flex: 1 1 100%; max-width: none; }
+}
+</style>
+
+@code {
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        PropertyNameCaseInsensitive = true
+    };
+
+    private const int pageSize = 8;
+    private List<ActiveAdmissionListItem> admittedAdmissions = new();
+    private List<DischargedAdmissionListItem> dischargedAdmissions = new();
+    private bool accessChecked;
+    private bool hasViewRight;
+    private bool isLoading;
+    private bool showDischarged;
+    private bool showDetails;
+    private bool detailsLoading;
+    private long currentUserCode;
+    private int admittedPage = 1;
+    private int dischargedPage = 1;
+    private int dischargedTotalCount;
+    private string searchText = "";
+    private string tenantCode = "";
+    private DateTime? fromDate;
+    private DateTime? toDate;
+    private string? errorMessage;
+    private string? permissionError;
+    private string? detailsError;
+    private string selectedPatientName = "";
+    private string? selectedIpNo;
+    private ActiveAdmissionListItem? selectedAdmitted;
+    private DischargedAdmissionListItem? selectedDischarged;
+    private BillingSummaryCombinedResponse? selectedBilling;
+    private HmsPatientAdvanceSummary? selectedAdvanceSummary;
+
+    private int DischargedPageCount => Math.Max(1, (int)Math.Ceiling(dischargedTotalCount / (double)pageSize));
+    private int AdmittedPageCount => Math.Max(1, (int)Math.Ceiling(FilteredAdmitted.Count / (double)pageSize));
+    private List<ActiveAdmissionListItem> PagedAdmitted =>
+        FilteredAdmitted.Skip((admittedPage - 1) * pageSize).Take(pageSize).ToList();
+
+    private List<ActiveAdmissionListItem> FilteredAdmitted =>
+        string.IsNullOrWhiteSpace(searchText)
+            ? admittedAdmissions
+            : admittedAdmissions.Where(patient =>
+                    Contains(patient.patient_name, searchText) ||
+                    Contains(patient.ip_no, searchText) ||
+                    Contains(patient.mobile, searchText) ||
+                    Contains(patient.custcode, searchText))
+                .ToList();
+
+    protected override async Task OnInitializedAsync()
+    {
+        await InitializeTenantCodeAsync();
+        await InitializePermissionsAsync();
+        accessChecked = true;
+        if (hasViewRight)
+        {
+            await LoadAdmittedAsync();
+        }
+    }
+
+    private async Task InitializeTenantCodeAsync()
+    {
+        tenantCode = TenantState?.TenantCode?.Trim() ?? "";
+        if (!string.IsNullOrWhiteSpace(tenantCode))
+        {
+            return;
+        }
+
+        try
+        {
+            var storedTenant = await SessionStorage.GetAsync<string>("tenant_code");
+            if (storedTenant.Success)
+            {
+                tenantCode = storedTenant.Value?.Trim() ?? "";
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[BillDetails] Unable to read the saved tenant code: {ex.Message}");
+        }
+    }
+
+    private async Task InitializePermissionsAsync()
+    {
+        try
+        {
+            if (TenantState?.UserData?.UserCode is int userCode)
+            {
+                currentUserCode = userCode;
+            }
+
+            if (!RoleService.IsPermissionsLoaded && !IsAdmin())
+            {
+                var sessionPermissions = await SessionStorage.GetAsync<List<RolePermissionItem>>("UserRolePermissions");
+                if (sessionPermissions.Success && sessionPermissions.Value?.Count > 0)
+                {
+                    RoleService.SetUserPermissions(sessionPermissions.Value);
+                }
+                else if (currentUserCode > 0)
+                {
+                    await RoleService.LoadUserPermissionsAsync(currentUserCode);
+                }
+            }
+
+            hasViewRight = IsAdmin() ||
+                           RoleService.HasAction("IP Portal", "Bill Details", "View") ||
+                           RoleService.HasRight("IP Portal", "Bill Details");
+        }
+        catch (Exception ex)
+        {
+            permissionError = $"Unable to verify Bill Details access: {ex.Message}";
+            Console.WriteLine($"[BillDetails] Permission initialization failed: {ex}");
+        }
+    }
+
+    private bool IsAdmin() =>
+        Booking.Helpers.UserPermissionHelper.IsAdmin(TenantState?.UserData, TenantState);
+
+    private async Task LoadAdmittedAsync()
+    {
+        isLoading = true;
+        errorMessage = null;
+        try
+        {
+            var client = HttpClientFactory.CreateClient("MedicoAPI");
+            using var request = CreateTenantRequest("api/IpRegistration/admitted-summary");
+            using var response = await client.SendAsync(request);
+            var json = await response.Content.ReadAsStringAsync();
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new HttpRequestException($"Admitted summary request failed ({(int)response.StatusCode}): {json}");
+            }
+
+            using var document = JsonDocument.Parse(json);
+            admittedAdmissions = DeserializeList<ActiveAdmissionListItem>(GetArrayData(document.RootElement));
+        }
+        catch (Exception ex)
+        {
+            admittedAdmissions.Clear();
+            errorMessage = $"Unable to load admitted patient billing summaries: {ex.Message}";
+            Console.WriteLine($"[BillDetails] Admitted summary request failed: {ex}");
+        }
+        finally
+        {
+            admittedPage = Math.Min(admittedPage, AdmittedPageCount);
+            isLoading = false;
+        }
+    }
+
+    private async Task LoadDischargedAsync()
+    {
+        isLoading = true;
+        errorMessage = null;
+        try
+        {
+            var fromDateValue = fromDate?.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) ?? "";
+            var toDateValue = toDate?.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) ?? "";
+            var query = $"from_date={Uri.EscapeDataString(fromDateValue)}" +
+                        $"&to_date={Uri.EscapeDataString(toDateValue)}" +
+                        $"&search={Uri.EscapeDataString(searchText.Trim())}" +
+                        $"&page={dischargedPage}&pagesize={pageSize}";
+            var client = HttpClientFactory.CreateClient("MedicoAPI");
+            using var request = CreateTenantRequest($"api/IpRegistration/discharged-summary?{query}");
+            using var response = await client.SendAsync(request);
+            var json = await response.Content.ReadAsStringAsync();
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new HttpRequestException($"Discharged summary request failed ({(int)response.StatusCode}): {json}");
+            }
+
+            using var document = JsonDocument.Parse(json);
+            var root = document.RootElement;
+            if (root.ValueKind == JsonValueKind.Array)
+            {
+                dischargedAdmissions = DeserializeList<DischargedAdmissionListItem>(root);
+                dischargedTotalCount = dischargedAdmissions.Count;
+            }
+            else
+            {
+                var result = JsonSerializer.Deserialize<DischargedAdmissionListResult>(root.GetRawText(), JsonOptions)
+                             ?? throw new JsonException("The discharged summary response was empty.");
+                dischargedAdmissions = result.data ?? new List<DischargedAdmissionListItem>();
+                dischargedTotalCount = result.totalCount;
+            }
+        }
+        catch (Exception ex)
+        {
+            dischargedAdmissions.Clear();
+            dischargedTotalCount = 0;
+            errorMessage = $"Unable to load discharged patient billing summaries: {ex.Message}";
+            Console.WriteLine($"[BillDetails] Discharged summary request failed: {ex}");
+        }
+        finally
+        {
+            isLoading = false;
+        }
+    }
+
+    private async Task ShowAdmittedAsync()
+    {
+        showDischarged = false;
+        if (admittedAdmissions.Count == 0)
+        {
+            await LoadAdmittedAsync();
+        }
+    }
+
+    private async Task ShowDischargedAsync()
+    {
+        showDischarged = true;
+        dischargedPage = 1;
+        await LoadDischargedAsync();
+    }
+
+    private Task RefreshCurrentTab() => showDischarged ? LoadDischargedAsync() : LoadAdmittedAsync();
+
+    private async Task SearchAsync()
+    {
+        if (showDischarged)
+        {
+            dischargedPage = 1;
+            await LoadDischargedAsync();
+        }
+        else
+        {
+            admittedPage = 1;
+            await LoadAdmittedAsync();
+        }
+    }
+
+    private void OnSearchInput(ChangeEventArgs args)
+    {
+        searchText = args.Value?.ToString() ?? "";
+        admittedPage = 1;
+        dischargedPage = 1;
+    }
+
+    private async Task HandleSearchKeyDown(KeyboardEventArgs args)
+    {
+        if (args.Key == "Enter")
+        {
+            await SearchAsync();
+        }
+    }
+
+    private IEnumerable<int> GetDischargedPageNumbers()
+        => GetPageNumbers(dischargedPage, DischargedPageCount);
+
+    private IEnumerable<int> GetAdmittedPageNumbers()
+        => GetPageNumbers(admittedPage, AdmittedPageCount);
+
+    private static IEnumerable<int> GetPageNumbers(int currentPage, int pageCount)
+    {
+        var startPage = Math.Max(1, Math.Min(currentPage - 2, pageCount - 4));
+        return Enumerable.Range(startPage, Math.Min(pageCount, 5));
+    }
+
+    private void ChangeAdmittedPage(int page)
+    {
+        if (page >= 1 && page <= AdmittedPageCount && page != admittedPage && !isLoading)
+        {
+            admittedPage = page;
+        }
+    }
+
+    private async Task ChangeDischargedPageAsync(int page)
+    {
+        if (page >= 1 && page <= DischargedPageCount && page != dischargedPage && !isLoading)
+        {
+            dischargedPage = page;
+            await LoadDischargedAsync();
+        }
+    }
+
+    private Task ViewAdmittedDetailsAsync(ActiveAdmissionListItem patient)
+    {
+        selectedAdmitted = patient;
+        selectedDischarged = null;
+        return LoadBillingDetailsAsync(patient.custid, patient.ip_no, patient.patient_name);
+    }
+
+    private Task ViewDischargedDetailsAsync(DischargedAdmissionListItem patient)
+    {
+        selectedAdmitted = null;
+        selectedDischarged = patient;
+        return LoadBillingDetailsAsync(patient.custid, patient.ip_no, patient.patient_name);
+    }
+
+    private async Task LoadBillingDetailsAsync(decimal custId, string? ipNo, string? patientName)
+    {
+        showDetails = true;
+        detailsLoading = true;
+        detailsError = null;
+        selectedBilling = null;
+        selectedAdvanceSummary = null;
+        selectedIpNo = ipNo;
+        selectedPatientName = patientName ?? "Patient";
+        try
+        {
+            if (custId != decimal.Truncate(custId) || custId < int.MinValue || custId > int.MaxValue)
+            {
+                throw new InvalidOperationException($"Patient ID '{custId}' cannot be used to retrieve billing details.");
+            }
+
+            var billingTask = BillingService.GetBillingSummaryCombinedAsync(decimal.ToInt32(custId), ipNo: ipNo);
+            var advanceTask = DueCollectionService.GetPatientAdvanceSummaryAsync(custId);
+            await Task.WhenAll(billingTask, advanceTask);
+            selectedBilling = await billingTask;
+            selectedAdvanceSummary = await advanceTask;
+            if (selectedBilling == null)
+            {
+                detailsError = "The billing details service did not return data for this patient.";
+            }
+        }
+        catch (Exception ex)
+        {
+            detailsError = $"Unable to load billing line items: {ex.Message}";
+            Console.WriteLine($"[BillDetails] Billing detail request failed for patient {custId}: {ex}");
+        }
+        finally
+        {
+            detailsLoading = false;
+        }
+    }
+
+    private void CloseDetails()
+    {
+        showDetails = false;
+        selectedBilling = null;
+        selectedAdvanceSummary = null;
+        selectedAdmitted = null;
+        selectedDischarged = null;
+    }
+
+    private HttpRequestMessage CreateTenantRequest(string relativeUrl)
+    {
+        if (string.IsNullOrWhiteSpace(tenantCode))
+        {
+            throw new InvalidOperationException("Tenant code is unavailable; patient summaries cannot be loaded.");
+        }
+
+        var separator = relativeUrl.Contains('?') ? "&" : "?";
+        var encodedTenant = Uri.EscapeDataString(tenantCode);
+        var url = $"{relativeUrl}{separator}tenant_code={encodedTenant}&tenantCode={encodedTenant}";
+        var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.TryAddWithoutValidation("tenant_code", tenantCode);
+        request.Headers.TryAddWithoutValidation("tenantCode", tenantCode);
+        request.Headers.TryAddWithoutValidation("tenant-code", tenantCode);
+        return request;
+    }
+
+    private static JsonElement GetArrayData(JsonElement root)
+    {
+        if (root.ValueKind == JsonValueKind.Array)
+        {
+            return root;
+        }
+
+        if (root.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var property in root.EnumerateObject())
+            {
+                if ((property.Name.Equals("data", StringComparison.OrdinalIgnoreCase) ||
+                     property.Name.Equals("items", StringComparison.OrdinalIgnoreCase)) &&
+                    property.Value.ValueKind == JsonValueKind.Array)
+                {
+                    return property.Value;
+                }
+            }
+        }
+
+        throw new JsonException("The admitted summary response does not contain a patient list.");
+    }
+
+    private static List<T> DeserializeList<T>(JsonElement array) =>
+        JsonSerializer.Deserialize<List<T>>(array.GetRawText(), JsonOptions)
+        ?? throw new JsonException("The patient list response was empty.");
+
+    private static bool Contains(string? value, string search) =>
+        value?.Contains(search, StringComparison.OrdinalIgnoreCase) == true;
+
+    private static string Display(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? "—" : value;
+
+    private static string FormatMoney(double value) =>
+        value.ToString("N2", System.Globalization.CultureInfo.CurrentCulture);
+}

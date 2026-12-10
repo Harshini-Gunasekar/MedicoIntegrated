@@ -404,10 +404,56 @@ namespace Booking.Models
             new RolePermissionItem { Role_id = 1057, Main_module = "Doctor Portal", Sub_module = "Prescription Template Master", Module = "View", Product_id = "MEDICO_APP" },
             new RolePermissionItem { Role_id = 1058, Main_module = "Doctor Portal", Sub_module = "Prescription Template Master", Module = "Create", Product_id = "MEDICO_APP" },
             new RolePermissionItem { Role_id = 1059, Main_module = "Doctor Portal", Sub_module = "Prescription Template Master", Module = "Edit", Product_id = "MEDICO_APP" },
-            new RolePermissionItem { Role_id = 1060, Main_module = "Doctor Portal", Sub_module = "Prescription Template Master", Module = "Delete", Product_id = "MEDICO_APP" },
-            new RolePermissionItem { Role_id = 1061, Main_module = "Inventory", Sub_module = "Stock", Module = "Edit MRP", Product_id = "MEDICO_APP" },
-            new RolePermissionItem { Role_id = 1062, Main_module = "Inventory", Sub_module = "Opening Stock", Module = "View", Product_id = "MEDICO_APP" },
-            new RolePermissionItem { Role_id = 1063, Main_module = "Inventory", Sub_module = "Opening Stock", Module = "Create", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1061, Main_module = "Doctor Portal", Sub_module = "Prescription Template Master", Module = "Delete", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1062, Main_module = "Inventory", Sub_module = "Stock", Module = "Edit MRP", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1063, Main_module = "Inventory", Sub_module = "Opening Stock", Module = "View", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1064, Main_module = "Inventory", Sub_module = "Opening Stock", Module = "Create", Product_id = "MEDICO_APP" },
+
+            // Newly added page permissions (Roles 1064 - 1092)
+            new RolePermissionItem { Role_id = 1065, Main_module = "Billing Portal", Sub_module = "Department Wise Collection", Module = "View", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1066, Main_module = "Billing Portal", Sub_module = "Doctor Cash Advice", Module = "View", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1067, Main_module = "Billing Portal", Sub_module = "Doctor Cash Advice", Module = "Create", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1068, Main_module = "Billing Portal", Sub_module = "Doctor Cash Advice", Module = "Edit", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1069, Main_module = "Billing Portal", Sub_module = "Doctor Cash Advice", Module = "Delete", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1070, Main_module = "Billing Portal", Sub_module = "Department Master", Module = "View", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1071, Main_module = "Billing Portal", Sub_module = "Department Master", Module = "Create", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1072, Main_module = "Billing Portal", Sub_module = "Department Master", Module = "Edit", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1073, Main_module = "Billing Portal", Sub_module = "Department Master", Module = "Delete", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1074, Main_module = "Pharmacy", Sub_module = "Bill No Configuration", Module = "View", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1075, Main_module = "Pharmacy", Sub_module = "Bill No Configuration", Module = "Create", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1076, Main_module = "Pharmacy", Sub_module = "Bill No Configuration", Module = "Edit", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1077, Main_module = "Pharmacy", Sub_module = "Bill No Configuration", Module = "Delete", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1078, Main_module = "Doctor Portal", Sub_module = "Mane Master", Module = "View", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1079, Main_module = "Doctor Portal", Sub_module = "Mane Master", Module = "Create", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1080, Main_module = "Doctor Portal", Sub_module = "Mane Master", Module = "Edit", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1081, Main_module = "Doctor Portal", Sub_module = "Mane Master", Module = "Delete", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1082, Main_module = "Doctor Portal", Sub_module = "Frequency Master", Module = "View", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1083, Main_module = "Doctor Portal", Sub_module = "Frequency Master", Module = "Create", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1084, Main_module = "Doctor Portal", Sub_module = "Frequency Master", Module = "Edit", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1085, Main_module = "Doctor Portal", Sub_module = "Frequency Master", Module = "Delete", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1086, Main_module = "Doctor Portal", Sub_module = "Time Master", Module = "View", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1087, Main_module = "Doctor Portal", Sub_module = "Time Master", Module = "Create", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1088, Main_module = "Doctor Portal", Sub_module = "Time Master", Module = "Edit", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1089, Main_module = "Doctor Portal", Sub_module = "Time Master", Module = "Delete", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1090, Main_module = "Doctor Portal", Sub_module = "Dosage Master", Module = "View", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1091, Main_module = "Doctor Portal", Sub_module = "Dosage Master", Module = "Create", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1092, Main_module = "Doctor Portal", Sub_module = "Dosage Master", Module = "Edit", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1093, Main_module = "Doctor Portal", Sub_module = "Dosage Master", Module = "Delete", Product_id = "MEDICO_APP" },
+
+            // Vitals Master permissions (Roles 1094 - 1097)
+            new RolePermissionItem { Role_id = 1094, Main_module = "Doctor Portal", Sub_module = "Vitals Master", Module = "View", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1095, Main_module = "Doctor Portal", Sub_module = "Vitals Master", Module = "Create", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1096, Main_module = "Doctor Portal", Sub_module = "Vitals Master", Module = "Edit", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1097, Main_module = "Doctor Portal", Sub_module = "Vitals Master", Module = "Delete", Product_id = "MEDICO_APP" },
+
+            // IP Portal - Bill Details
+            new RolePermissionItem { Role_id = 1098, Main_module = "IP Portal", Sub_module = "Bill Details", Module = "View", Product_id = "MEDICO_APP" },
+
+            // Inventory - Schedule Master
+            new RolePermissionItem { Role_id = 1099, Main_module = "Inventory", Sub_module = "Schedule Master", Module = "View", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1100, Main_module = "Inventory", Sub_module = "Schedule Master", Module = "Create", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1101, Main_module = "Inventory", Sub_module = "Schedule Master", Module = "Edit", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1102, Main_module = "Inventory", Sub_module = "Schedule Master", Module = "Delete", Product_id = "MEDICO_APP" },
         };
     }
 }

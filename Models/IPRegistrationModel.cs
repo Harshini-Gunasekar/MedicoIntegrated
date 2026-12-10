@@ -160,6 +160,7 @@ namespace medico_backend.Model
         public class DischargeRequest
         {
             public Guid ip_id { get; set; }
+            public DateTime? dischargedate { get; set; }
             public string discharge_type { get; set; } = "NORMAL";
             public string? discharge_summary { get; set; }
         }

@@ -577,24 +577,15 @@
                             </div>
                             <div class="field-group col-3">
                                 <label class="field-label">Schedule</label>
-                                <div class="schedule-checkboxes-group" style="height: 32px;">
-                                    <label class="schedule-check-item">
-                                        <input class="schedule-check-input" type="checkbox" checked="@(CurrentItem.schedule == "OTC")" @onclick='() => ToggleSchedule("OTC")' />
-                                        <span class="schedule-check-label">OTC</span>
-                                    </label>
-                                    <label class="schedule-check-item">
-                                        <input class="schedule-check-input" type="checkbox" checked="@(CurrentItem.schedule == "H")" @onclick='() => ToggleSchedule("H")' />
-                                        <span class="schedule-check-label">H</span>
-                                    </label>
-                                    <label class="schedule-check-item">
-                                        <input class="schedule-check-input" type="checkbox" checked="@(CurrentItem.schedule == "H1")" @onclick='() => ToggleSchedule("H1")' />
-                                        <span class="schedule-check-label">H1</span>
-                                    </label>
-                                    <label class="schedule-check-item">
-                                        <input class="schedule-check-input" type="checkbox" checked="@(CurrentItem.schedule == "X")" @onclick='() => ToggleSchedule("X")' />
-                                        <span class="schedule-check-label">X</span>
-                                    </label>
-                                </div>
+                                <InputSelect class="form-control premium-input" @bind-Value="CurrentItem.scheduleid" @bind-Value:after="OnScheduleChanged">
+                                    <option value="">-- Select Schedule --</option>
+                                    @foreach (var schedule in ScheduleMasterList)
+                                    {
+                                        <option value="@schedule.scheduleid">
+                                            @(string.IsNullOrWhiteSpace(schedule.schedulecode) ? schedule.schedulename : $"{schedule.schedulecode} - {schedule.schedulename}")
+                                        </option>
+                                    }
+                                </InputSelect>
                             </div>
                             <div class="field-group col-3">
                                 <label class="field-label">Drug Name</label>
@@ -1831,6 +1822,7 @@
     private List<ledger_master> LedgerList = new();
     private List<ledger_group_master> LedgerGroupList = new();
     private List<ledger_type_master> LedgerTypeList = new();
+    private List<schedule_master> ScheduleMasterList = new();
     private string SearchQuery = string.Empty;
     private bool IsLoading;
     private bool IsCardView;
@@ -2070,6 +2062,7 @@
             await LoadLedgerGroups();
             await LoadLedgerTypes();
             await LoadManufacturers();
+            await LoadSchedules();
             StateHasChanged();
         }
     }
@@ -2271,6 +2264,36 @@
         }
     }
 
+    private async Task LoadSchedules()
+    {
+        try
+        {
+            var client = CreateTenantClient();
+            var responseString = await client.GetStringAsync("ItemMaster/getallschedule");
+            try
+            {
+                var direct = System.Text.Json.JsonSerializer.Deserialize<List<schedule_master>>(responseString, new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                ScheduleMasterList = (direct ?? new List<schedule_master>())
+                    .Where(schedule => !schedule.isdeleted)
+                    .OrderBy(schedule => schedule.schedulename)
+                    .ToList();
+            }
+            catch
+            {
+                var wrapped = System.Text.Json.JsonSerializer.Deserialize<ServiceResponse<List<schedule_master>>>(responseString, new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                ScheduleMasterList = (wrapped?.data ?? new List<schedule_master>())
+                    .Where(schedule => !schedule.isdeleted)
+                    .OrderBy(schedule => schedule.schedulename)
+                    .ToList();
+            }
+        }
+        catch (Exception ex)
+        {
+            ScheduleMasterList = new List<schedule_master>();
+            NotificationService.ShowNotification($"Unable to load schedule options: {ex.Message}", NotificationType.Error);
+        }
+    }
+
     private async Task LoadManufacturers()
     {
         try
@@ -2356,7 +2379,7 @@
 
     private void OpenAddModal()
     {
-        CurrentItem = new item_master { tenantcode = DefaultTenantCode, isactive = true, packsize = 1, schedule = "", isnarcoticdrug = false };
+        CurrentItem = new item_master { tenantcode = DefaultTenantCode, isactive = true, packsize = 1, schedule = "", scheduleid = null, isnarcoticdrug = false };
         IsModalEdit = false;
         ShowItemModal = true;
     }
@@ -2374,6 +2397,7 @@
             {
                 loaded.tenantcode = DefaultTenantCode;
                 CurrentItem = loaded;
+                SyncScheduleSelection();
 
                 if (CurrentItem.naturetype == 0)
                 {
@@ -2396,18 +2420,39 @@
     {
         ShowItemModal = false;
         IsModalSaving = false;
-        CurrentItem = new item_master { tenantcode = DefaultTenantCode, isactive = true, packsize = 1, schedule = "", isnarcoticdrug = false };
+        CurrentItem = new item_master { tenantcode = DefaultTenantCode, isactive = true, packsize = 1, schedule = "", scheduleid = null, isnarcoticdrug = false };
     }
 
-    private void ToggleSchedule(string schedule)
+    private void OnScheduleChanged()
     {
-        if (CurrentItem.schedule == schedule)
+        var selectedSchedule = ScheduleMasterList.FirstOrDefault(schedule =>
+            schedule.scheduleid == CurrentItem.scheduleid && !schedule.isdeleted);
+        CurrentItem.schedule = selectedSchedule?.schedulecode ?? selectedSchedule?.schedulename ?? "";
+    }
+
+    private void SyncScheduleSelection()
+    {
+        var selectedSchedule = CurrentItem.scheduleid.HasValue
+            ? ScheduleMasterList.FirstOrDefault(schedule =>
+                schedule.scheduleid == CurrentItem.scheduleid.Value && !schedule.isdeleted)
+            : null;
+
+        if (selectedSchedule == null && !string.IsNullOrWhiteSpace(CurrentItem.schedule))
         {
-            CurrentItem.schedule = "";
+            selectedSchedule = ScheduleMasterList.FirstOrDefault(schedule =>
+                !schedule.isdeleted &&
+                (string.Equals(schedule.schedulecode, CurrentItem.schedule, StringComparison.OrdinalIgnoreCase) ||
+                 string.Equals(schedule.schedulename, CurrentItem.schedule, StringComparison.OrdinalIgnoreCase)));
+        }
+
+        if (selectedSchedule != null)
+        {
+            CurrentItem.scheduleid = selectedSchedule.scheduleid;
+            CurrentItem.schedule = selectedSchedule.schedulecode ?? selectedSchedule.schedulename;
         }
         else
         {
-            CurrentItem.schedule = schedule;
+            CurrentItem.scheduleid = null;
         }
     }
 
@@ -2463,6 +2508,12 @@
             CurrentItem.manufacturer ??= "";
             CurrentItem.drugname ??= "";
             CurrentItem.packaging ??= "";
+            var selectedSchedule = ScheduleMasterList.FirstOrDefault(schedule =>
+                schedule.scheduleid == CurrentItem.scheduleid && !schedule.isdeleted);
+            if (selectedSchedule != null)
+            {
+                CurrentItem.schedule = selectedSchedule.schedulecode ?? selectedSchedule.schedulename;
+            }
             CurrentItem.schedule ??= "";
             if (CurrentItem.ledgergroupcode == 0)
             {

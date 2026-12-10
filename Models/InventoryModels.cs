@@ -326,6 +326,7 @@ namespace Booking.Models
         public int usercode { get; set; }
         public string? tenantcode { get; set; }
         public string? schedule { get; set; }
+        public long? scheduleid { get; set; }
         public bool isnarcoticdrug { get; set; } = false;
     }
 
