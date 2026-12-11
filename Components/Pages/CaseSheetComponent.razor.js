@@ -32,3 +32,16 @@ export function detachCaseSheetSaveShortcut(element) {
         caseSheetSaveHandlers.delete(element);
     }
 }
+
+export function focusNextManeInput(element, itemSno, digitIndex) {
+    const row = element?.querySelector(`tr[data-prescription-sno="${itemSno}"]`);
+    const inputs = row?.querySelectorAll(".prescription-mane-digit");
+    const nextInput = inputs?.[digitIndex + 1];
+
+    if (nextInput) {
+        nextInput.focus();
+        return;
+    }
+
+    row?.querySelector(".col-prescription-time input")?.focus();
+}

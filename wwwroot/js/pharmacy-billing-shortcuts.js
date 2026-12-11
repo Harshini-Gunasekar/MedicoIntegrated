@@ -267,6 +267,18 @@
                     }
 
                     // Handled fields where Enter advances focus
+                    if (act && act.id && act.id.indexOf('batch-') === 0) {
+                        var batchRowIdx = parseInt(act.id.substring('batch-'.length), 10);
+                        if (!isNaN(batchRowIdx)) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            if (self.dotNetHelper) {
+                                self.dotNetHelper.invokeMethodAsync('HandleBatchInputKeyDownFromJs', batchRowIdx, 'Enter');
+                            }
+                            return;
+                        }
+                    }
+
                     if (act && act.id && act.id.indexOf('item-input-') === 0) {
                         var itemRowIdx = parseInt(act.id.substring('item-input-'.length), 10);
                         if (!isNaN(itemRowIdx)) {

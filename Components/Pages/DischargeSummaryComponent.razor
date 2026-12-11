@@ -553,6 +553,7 @@
     [Parameter] public string BedNo { get; set; } = string.Empty;
     [Parameter] public DateTime? AdmitDate { get; set; }
     [Parameter] public DateTime? DischargeDate { get; set; }
+    [Parameter] public bool? CanView { get; set; }
     [Parameter] public bool? CanEdit { get; set; }
     [Parameter] public bool? CanPrint { get; set; }
 
@@ -752,6 +753,7 @@
             }
 
             masterSuggestionsList = list;
+            await InvokeAsync(StateHasChanged);
         }
         catch (Exception ex)
         {
@@ -786,8 +788,16 @@
         savedMessage = "";
         try
         {
-            try
+            if (CanView.HasValue && CanEdit.HasValue && CanPrint.HasValue)
             {
+                hasViewRight = CanView.Value;
+                hasEditRight = CanEdit.Value;
+                hasExportRight = CanPrint.Value;
+            }
+            else
+            {
+                try
+                {
                 SharedComponents.Rcl.Models.UserDetailsModel? currentUser = null;
                 try
                 {
@@ -897,6 +907,7 @@
                     hasExportRight = true;
                 }
             }
+            }
 
             if (!hasViewRight && !(await UserPermissionHelper.IsAdminAsync(null, TenantState, sessionStorage)))
             {
@@ -905,21 +916,25 @@
                 return;
             }
 
-            await PopulateMasterSuggestions();
-            await CleanDefaultDummyCategories();
-            allCategories = await DsService.GetCategoriesAsync();
-
-            var allPresets = await DsService.GetTemplatesAsync(null);
-            availableTemplateNames = allPresets.Where(p => !string.IsNullOrWhiteSpace(p.template_name))
-                                               .Select(p => p.template_name.Trim())
-                                               .Distinct()
-                                               .ToList();
+            var categoriesTask = DsService.GetCategoriesAsync();
+            var templatesTask = DsService.GetTemplatesAsync(null);
 
             // Search by IpNo first, then PatCode, then CustId string
             var searchCode = !string.IsNullOrWhiteSpace(IpNo) ? IpNo
                            : (!string.IsNullOrWhiteSpace(PatCode) ? PatCode
                            : (CustId > 0 ? CustId.ToString() : ""));
-            patSummaryRes = await DsService.GetPatientDischargeSummaryAsync(searchCode);
+            var patientSummaryTask = DsService.GetPatientDischargeSummaryAsync(searchCode);
+
+            allCategories = await categoriesTask;
+            var cleanupTask = CleanDefaultDummyCategories(allCategories);
+            await Task.WhenAll(cleanupTask, templatesTask, patientSummaryTask);
+            var allPresets = await templatesTask;
+            availableTemplateNames = allPresets.Where(p => !string.IsNullOrWhiteSpace(p.template_name))
+                                               .Select(p => p.template_name.Trim())
+                                               .Distinct()
+                                               .ToList();
+
+            patSummaryRes = await patientSummaryTask;
 
             categoryContents.Clear();
             categoryTextNotes.Clear();
@@ -968,7 +983,7 @@
             if (availableTemplateNames.Any())
             {
                 selectedTemplateName = availableTemplateNames.First();
-                await ApplyTemplateFilter(selectedTemplateName);
+                await ApplyTemplateFilter(selectedTemplateName, allPresets);
             }
             else
             {
@@ -994,6 +1009,8 @@
                 }
                 if (categoryList.Any()) await SelectCategory(categoryList.First());
             }
+
+            _ = PopulateMasterSuggestions();
         }
         catch (Exception ex)
         {
@@ -1053,11 +1070,10 @@
         categoryTextNotes[catId] = rawContent;
     }
 
-    private async Task CleanDefaultDummyCategories()
+    private async Task CleanDefaultDummyCategories(List<DischargeSummaryService.DsCategoryDto> categories)
     {
         try
         {
-            var categories = await DsService.GetCategoriesAsync();
             var dummyNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
             {
                 "ADMISSION & ADMINISTRATION",
@@ -1074,11 +1090,16 @@
                 "FOLLOW UP"
             };
 
-            foreach (var cat in categories)
+            var dummyCategories = categories
+                .Where(cat => dummyNames.Contains(cat.category_name.Trim()))
+                .ToList();
+            var deletionResults = await Task.WhenAll(dummyCategories.Select(async category =>
+                (Category: category, Deleted: await DsService.DeleteCategoryAsync(category.category_id))));
+            foreach (var result in deletionResults)
             {
-                if (dummyNames.Contains(cat.category_name.Trim()))
+                if (result.Deleted)
                 {
-                    await DsService.DeleteCategoryAsync(cat.category_id);
+                    categories.Remove(result.Category);
                 }
             }
         }
@@ -1097,9 +1118,9 @@
         }
     }
 
-    private async Task ApplyTemplateFilter(string tName)
+    private async Task ApplyTemplateFilter(string tName, List<DischargeSummaryService.DsTemplateDto>? presets = null)
     {
-        var allPresets = await DsService.GetTemplatesAsync(null);
+        var allPresets = presets ?? await DsService.GetTemplatesAsync(null);
         var tPresets = allPresets.Where(p => p.template_name != null && p.template_name.Trim().Equals(tName, StringComparison.OrdinalIgnoreCase))
                                  .OrderBy(p => p.sort_order)
                                  .ToList();
@@ -1432,7 +1453,9 @@
         }
     }
 
-    private async Task SavePatientDischargeSummary()
+    private Task SavePatientDischargeSummary() => SavePatientDischargeSummaryAsync(reloadAfterSave: true);
+
+    private async Task SavePatientDischargeSummaryAsync(bool reloadAfterSave)
     {
         if (!hasEditRight && !(await UserPermissionHelper.IsAdminAsync(null, TenantState, sessionStorage)))
         {
@@ -1511,8 +1534,11 @@
             savedMessage = $"Saved successfully at {DateTime.Now:hh:mm:ss tt}";
             ToastService.ShowSuccess("Patient Discharge Summary saved successfully!");
 
-            // Reload from DB to ensure state is 100% in sync
-            await LoadDischargeSummaryData();
+            if (reloadAfterSave)
+            {
+                // Reload from DB to ensure state is 100% in sync
+                await LoadDischargeSummaryData();
+            }
         }
         catch (Exception ex)
         {
@@ -1540,7 +1566,7 @@
             // Auto-save only if the user has edit permissions
             if (hasEditRight || (await UserPermissionHelper.IsAdminAsync(null, TenantState, sessionStorage)))
             {
-                await SavePatientDischargeSummary();
+                await SavePatientDischargeSummaryAsync(reloadAfterSave: false);
             }
 
             if (currentPdsId == null || currentPdsId == Guid.Empty)
