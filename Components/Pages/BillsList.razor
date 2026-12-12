@@ -109,7 +109,7 @@
 
             <div class="filter-column-item">
                 <label class="filter-column-title" for="bills-doctor">Doctor</label>
-                <select id="bills-doctor" class="form-select" value="@filter.dcode" @onchange="OnDoctorChanged">
+                <select id="bills-doctor" class="form-select" value="@filter.dcode" @onfocus="EnsureDoctorsLoadedAsync" @onchange="OnDoctorChanged">
                     <option value="">All Doctors</option>
                     @foreach (var doctor in doctorsList
                         .Where(d => !d.deleted && d.dcode > 0 && !string.IsNullOrWhiteSpace(d.name) && !d.name.Trim().Equals("Self", StringComparison.OrdinalIgnoreCase))
@@ -511,18 +511,21 @@
             </div>
             <div class="modal-footer">
                 <button type="button" class="btn-detail-close" @onclick="CloseDetailsModal">Close</button>
-                <button type="button" class="btn-detail-print" @onclick="() => PrintBillAsync(selectedBill.requestguid)" disabled="@(isPrintingBill || (selectedBill.paid_amount ?? 0) <= 0)" title="@((selectedBill.paid_amount ?? 0) <= 0 ? "Print is available after payment is received." : "Print receipt")">
-                    @if (isPrintingBill)
-                    {
-                        <span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>
-                        <span>Printing...</span>
-                    }
-                    else
-                    {
-                        <i class="bi bi-printer-fill"></i>
-                        <span>Print Receipt</span>
-                    }
-                </button>
+                @if (canPrintBill)
+                {
+                    <button type="button" class="btn-detail-print" @onclick="() => PrintBillAsync(selectedBill.requestguid)" disabled="@(isPrintingBill || (selectedBill.paid_amount ?? 0) <= 0)" title="@((selectedBill.paid_amount ?? 0) <= 0 ? "Print is available after payment is received." : "Print receipt")">
+                        @if (isPrintingBill)
+                        {
+                            <span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>
+                            <span>Printing...</span>
+                        }
+                        else
+                        {
+                            <i class="bi bi-printer-fill"></i>
+                            <span>Print Receipt</span>
+                        }
+                    </button>
+                }
             </div>
         </div>
     </div>
@@ -715,6 +718,10 @@
     private string doctorSearchText = "";
     private CancellationTokenSource? patientSearchDebounce;
     private int billSearchRequestVersion;
+    private bool billFilterLookupsLoaded;
+    private Task? doctorsLookupTask;
+    private Task? usersLookupTask;
+    private Task? opRegistrationsLookupTask;
 
     private string? activeDropdownGuid;
     private string? activeDropdownStyle;
@@ -764,11 +771,6 @@
         RoleService.OnPermissionsChanged += HandlePermissionsChanged;
         EvaluateRights();
         await LoadLoggedInUserAsync();
-        await LoadUserPermissionsAsync();
-        EvaluateRights();
-        await LoadDoctorsAsync();
-        await LoadUsersAsync();
-        await LoadOpRegistrationsLookupAsync();
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -787,7 +789,7 @@
 
             await LoadBranchesAsync();
             
-            await LoadBillsAsync();
+            await LoadInitialBillsAsync();
             StateHasChanged();
         }
     }
@@ -1036,6 +1038,29 @@
         }
     }
 
+    private Task EnsureDoctorsLoadedAsync() =>
+        doctorsLookupTask ??= LoadDoctorsAsync();
+
+    private Task EnsureUsersLoadedAsync() =>
+        usersLookupTask ??= LoadUsersAsync();
+
+    private Task EnsureOpRegistrationsLoadedAsync() =>
+        opRegistrationsLookupTask ??= LoadOpRegistrationsLookupAsync();
+
+    private async Task EnsureBillFilterLookupsLoadedAsync()
+    {
+        if (billFilterLookupsLoaded)
+        {
+            return;
+        }
+
+        await Task.WhenAll(
+            EnsureDoctorsLoadedAsync(),
+            EnsureUsersLoadedAsync(),
+            EnsureOpRegistrationsLoadedAsync());
+        billFilterLookupsLoaded = true;
+    }
+
     private OPRegistrationModel.OpRegistrationModel? FindMatchedOpRegistration(string? opvisitid, decimal? custid, DateTime? billDate)
     {
         if (!string.IsNullOrWhiteSpace(opvisitid))
@@ -1217,59 +1242,26 @@
         return "Admin";
     }
 
-    private async Task LoadUserPermissionsAsync()
-    {
-        try
-        {
-            var userCode = TenantState.UserCode;
-            if (userCode <= 0) return;
-
-            var client = ClientFactory.CreateClient("LabCareUrl");
-            if (!string.IsNullOrEmpty(TenantState.TenantCode))
-            {
-                client.DefaultRequestHeaders.Remove("tenant_code");
-                client.DefaultRequestHeaders.Add("tenant_code", TenantState.TenantCode);
-            }
-            if (!string.IsNullOrEmpty(TenantState.AuthToken))
-            {
-                client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", TenantState.AuthToken);
-            }
-
-            var response = await client.GetAsync($"api/user/get?user_code={userCode}");
-            if (response.IsSuccessStatusCode)
-            {
-                var json = await response.Content.ReadAsStringAsync();
-                var settings = new Newtonsoft.Json.JsonSerializerSettings 
-                { 
-                    NullValueHandling = Newtonsoft.Json.NullValueHandling.Ignore 
-                };
-                var userDetails = Newtonsoft.Json.JsonConvert.DeserializeObject<LIMS_Backend.Model.user_master>(json, settings);
-                if (userDetails != null)
-                {
-                    canPrintBill = userDetails.print_bill ?? true;
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine($"[BillsList] LoadUserPermissionsAsync error: {ex.Message}");
-        }
-    }
-
     private Task LoadBillsAsync()
     {
         patientSearchDebounce?.Cancel();
         return LoadBillsAsync(++billSearchRequestVersion);
     }
 
-    private async Task LoadBillsAsync(int requestVersion)
+    private Task LoadInitialBillsAsync()
+    {
+        patientSearchDebounce?.Cancel();
+        return LoadBillsAsync(++billSearchRequestVersion, deferFilterLookups: true);
+    }
+
+    private async Task LoadBillsAsync(int requestVersion, bool deferFilterLookups = false)
     {
         isLoading = true;
         StateHasChanged();
         
-        if (!cachedOpRegistrations.Any())
+        if (!deferFilterLookups)
         {
-            await LoadOpRegistrationsLookupAsync();
+            await EnsureBillFilterLookupsLoadedAsync();
         }
         if (requestVersion != billSearchRequestVersion)
         {
@@ -1325,13 +1317,16 @@
             }
         }
 
-        await LoadAllRecordsTotalsAsync(requestVersion);
+        isLoading = false;
+        StateHasChanged();
+
+        var totalsTask = LoadAllRecordsTotalsAsync(requestVersion);
+        await totalsTask;
         if (requestVersion != billSearchRequestVersion)
         {
             return;
         }
-        
-        isLoading = false;
+
         StateHasChanged();
     }
 
@@ -1353,13 +1348,13 @@
                 return;
             }
 
-            if (!cachedOpRegistrations.Any())
+            if (!billFilterLookupsLoaded)
             {
-                await LoadOpRegistrationsLookupAsync();
-                if (requestVersion != billSearchRequestVersion)
-                {
-                    return;
-                }
+                opCount = 0;
+                dressingCount = 0;
+                otherServicesCount = 0;
+                ipCount = billedData.Count(b => b.ip_id.HasValue && b.ip_id.Value != Guid.Empty);
+                return;
             }
 
             int op = 0;
@@ -1742,9 +1737,7 @@
                       TenantState.HasActionRight("Billing Portal", "Bill List", "Edit") ||
                       TenantState.HasActionRight("Lab", "Print Lab Result", "Edit");
 
-        canCancelBill = RoleService.HasPermission(501) ||
-                        TenantState.HasActionRight("Billing Portal", "Bill List", "Delete") ||
-                        TenantState.HasActionRight("Lab", "Print Lab Result", "Delete");
+        canCancelBill = RoleService.HasPermission(501);
 
         canPrintConsolidatedOp = RoleService.HasPermission(502) ||
                                  TenantState.HasActionRight("Billing Portal", "Bill List", "Export") ||
@@ -1772,11 +1765,7 @@
                                 TenantState.HasActionRight("Lab", "Print Lab Result", "Export") ||
                                 !RoleService.IsPermissionsLoaded;
 
-        canPrintBill = canPrintBill && (RoleService.HasPermission(499, 502, 503, 504, 728) ||
-                       TenantState.HasActionRight("Billing Portal", "Bill List", "Export") ||
-                       TenantState.HasActionRight("Billing Portal", "Bill List", "View") ||
-                       TenantState.HasActionRight("Lab", "Print Lab Result", "Export") ||
-                       !RoleService.IsPermissionsLoaded);
+        canPrintBill = RoleService.HasPermission(502);
     }
 
     private void HandlePermissionsChanged()
@@ -2061,6 +2050,12 @@
         if (string.IsNullOrEmpty(guid)) return;
         try
         {
+            EvaluateRights();
+            if (!canPrintBill)
+            {
+                return;
+            }
+
             printingGuid = guid;
             isPrintingBill = true;
             StateHasChanged();

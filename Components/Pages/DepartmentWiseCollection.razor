@@ -940,6 +940,38 @@
                 amountsByPaymode[key] = amountsByPaymode.GetValueOrDefault(key) + amount;
             }
 
+            void DeductCashAdviceAmount(string? paymode, decimal amount)
+            {
+                if (string.IsNullOrWhiteSpace(paymode) ||
+                    amount <= 0 ||
+                    string.Equals(paymode, "DUE", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(paymode, "TOTAL", StringComparison.OrdinalIgnoreCase))
+                {
+                    return;
+                }
+
+                var key = amountsByPaymode.Keys.FirstOrDefault(existing =>
+                    string.Equals(existing, paymode.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (key is null)
+                {
+                    if (HmsOpCategoryAmountRow.IsCash(paymode, null))
+                    {
+                        key = amountsByPaymode.Keys.FirstOrDefault(existing => HmsOpCategoryAmountRow.IsCash(existing, null));
+                    }
+                    else if (HmsOpCategoryAmountRow.IsUpi(paymode, null))
+                    {
+                        key = amountsByPaymode.Keys.FirstOrDefault(existing => HmsOpCategoryAmountRow.IsUpi(existing, null));
+                    }
+                    else if (HmsOpCategoryAmountRow.IsCard(paymode, null))
+                    {
+                        key = amountsByPaymode.Keys.FirstOrDefault(existing => HmsOpCategoryAmountRow.IsCard(existing, null));
+                    }
+                }
+
+                key ??= paymode.Trim();
+                amountsByPaymode[key] = amountsByPaymode.GetValueOrDefault(key) - amount;
+            }
+
             foreach (var mode in PaymodeRows)
             {
                 AddAmount(mode.paymode, mode.amount);
@@ -960,6 +992,11 @@
                 AddAmount(mode.paymode, -mode.amount);
             }
 
+            foreach (var mode in CashAdvicePaymodeRows)
+            {
+                DeductCashAdviceAmount(mode.paymode, mode.amount);
+            }
+
             return amountsByPaymode
                 .Where(entry => entry.Value != 0)
                 .OrderBy(entry => string.Equals(entry.Key, "CASH", StringComparison.OrdinalIgnoreCase) ? 0 :
@@ -971,6 +1008,38 @@
                     amount = entry.Value
                 })
                 .ToList();
+        }
+    }
+    private List<DepartmentPaymodeSummary> CashAdvicePaymodeRows
+    {
+        get
+        {
+            var detailRows = CashAdviceDetails
+                .Where(detail => !string.IsNullOrWhiteSpace(detail.paymode))
+                .GroupBy(detail => detail.paymode.Trim(), StringComparer.OrdinalIgnoreCase)
+                .Select(group => new DepartmentPaymodeSummary
+                {
+                    paymode = group.Key,
+                    amount = (decimal)group.Sum(detail => detail.amount)
+                })
+                .ToList();
+            if (detailRows.Count > 0)
+            {
+                return detailRows;
+            }
+
+            var advice = pharmacyAccountSummary?.doctor_cash_advice;
+            if (advice is null)
+            {
+                return new();
+            }
+
+            return new List<DepartmentPaymodeSummary>
+            {
+                new() { paymode = "Cash", amount = (decimal)(advice.cash_amount ?? 0) },
+                new() { paymode = "Card", amount = (decimal)(advice.card_amount ?? 0) },
+                new() { paymode = "UPI", amount = (decimal)(advice.upi_amount ?? 0) }
+            };
         }
     }
     private string PharmacyCollectedAmountDisplay =>

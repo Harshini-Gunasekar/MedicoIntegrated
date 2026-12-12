@@ -886,7 +886,11 @@ namespace Booking.Services
             }
         }
 
-        public async Task<List<UnbilledChargeSummary>> GetAllUnbilledChargesAsync(string? op_id = null, string? ip_id = null)
+        public async Task<List<UnbilledChargeSummary>> GetAllUnbilledChargesAsync(
+            string? op_id = null,
+            string? ip_id = null,
+            DateTime? fromDate = null,
+            DateTime? toDate = null)
         {
             try
             {
@@ -898,6 +902,11 @@ namespace Booking.Services
                 if (!string.IsNullOrEmpty(op_id))
                 {
                     queryParams.Add($"op_id={Uri.EscapeDataString(op_id)}");
+                }
+                if (fromDate.HasValue)
+                {
+                    queryParams.Add($"from_date={fromDate.Value:yyyy-MM-dd}");
+                    queryParams.Add($"to_date={(toDate ?? fromDate.Value):yyyy-MM-dd}");
                 }
 
                 var queryString = queryParams.Count > 0 ? "?" + string.Join("&", queryParams) : "";

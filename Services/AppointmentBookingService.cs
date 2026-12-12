@@ -232,11 +232,19 @@ namespace Booking.Services
             return (bookingResult, opResult, tokenNo, bookingId);
         }
 
-        public async Task<List<AppointmentBookingModel>> GetAllBookingsAsync()
+        public async Task<List<AppointmentBookingModel>> GetAllBookingsAsync(DateTime? fromDate = null, DateTime? toDate = null)
         {
             try
             {
-                var response = await _http.GetFromJsonAsync<List<AppointmentBookingModel>>("api/AppointmentBooking/get-all");
+                var endpoint = "api/AppointmentBooking/get-all";
+                if (fromDate.HasValue)
+                {
+                    var fromDateStr = fromDate.Value.ToString("yyyy-MM-dd");
+                    var toDateStr = (toDate ?? fromDate.Value).ToString("yyyy-MM-dd");
+                    endpoint += $"?from_date={fromDateStr}&to_date={toDateStr}";
+                }
+
+                var response = await _http.GetFromJsonAsync<List<AppointmentBookingModel>>(endpoint);
                 var bookings = response ?? new List<AppointmentBookingModel>();
                 foreach (var b in bookings)
                 {
@@ -766,11 +774,19 @@ namespace Booking.Services
             }
         }
 
-        public async Task<List<OPRegistrationModel.OpRegistrationModel>> GetAllOpRegistrationsAsync()
+        public async Task<List<OPRegistrationModel.OpRegistrationModel>> GetAllOpRegistrationsAsync(DateTime? fromDate = null, DateTime? toDate = null)
         {
             try
             {
-                var response = await _http.GetAsync("api/OpRegistration/all");
+                var endpoint = "api/OpRegistration/all";
+                if (fromDate.HasValue)
+                {
+                    var fromDateStr = fromDate.Value.ToString("yyyy-MM-dd");
+                    var toDateStr = (toDate ?? fromDate.Value).ToString("yyyy-MM-dd");
+                    endpoint += $"?from_date={fromDateStr}&to_date={toDateStr}";
+                }
+
+                var response = await _http.GetAsync(endpoint);
                 if (response.IsSuccessStatusCode)
                 {
                     var list = await response.Content.ReadFromJsonAsync<List<OPRegistrationModel.OpRegistrationModel>>();
