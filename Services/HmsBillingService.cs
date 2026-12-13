@@ -671,7 +671,8 @@ namespace Booking.Services
 
         public async Task<List<CounterTimingDto>> GetOpenCountersAsync(bool returnAllUnclosed = false, string? tenantCode = null)
         {
-            bool networkErrorOccurred = false;
+            bool requestFailed = false;
+            bool networkConnectionErrorOccurred = false;
             try
             {
                 var effectiveTenant = !string.IsNullOrWhiteSpace(tenantCode) ? tenantCode : _session?.TenantCode;
@@ -682,8 +683,7 @@ namespace Booking.Services
 
                 try
                 {
-                    using var cts = new System.Threading.CancellationTokenSource(TimeSpan.FromSeconds(10));
-                    var response = await client.GetAsync("api/CounterTiming/get", cts.Token);
+                    var response = await client.GetAsync("api/CounterTiming/get");
                     if (response.IsSuccessStatusCode)
                     {
                         var rawJson = await response.Content.ReadAsStringAsync();
@@ -706,16 +706,16 @@ namespace Booking.Services
                 }
                 catch (Exception ex)
                 {
-                    networkErrorOccurred = true;
+                    requestFailed = true;
+                    networkConnectionErrorOccurred = IsNetworkConnectionFailure(ex);
                     Console.WriteLine($"[GetOpenCountersAsync] Error fetching from api/CounterTiming/get: {ex.Message}");
                 }
 
-                if (networkErrorOccurred)
+                if (requestFailed)
                 {
-                    if ((DateTime.UtcNow - _lastNetworkWarningTime).TotalSeconds > 15)
+                    if (networkConnectionErrorOccurred)
                     {
-                        _lastNetworkWarningTime = DateTime.UtcNow;
-                        _toastService?.ShowWarning("Network connection error: Unable to connect to server. Please check your network connection.");
+                        ShowNetworkConnectionWarning("Network connection error: Unable to connect to server. Please check your network connection.");
                     }
 
                     // Return cached active shifts if available so transient network errors do not falsely indicate counters are closed
@@ -760,13 +760,32 @@ namespace Booking.Services
             catch (Exception ex)
             {
                 Console.WriteLine($"Error fetching open counters: {ex.Message}");
-                if ((DateTime.UtcNow - _lastNetworkWarningTime).TotalSeconds > 15)
+                if (IsNetworkConnectionFailure(ex))
                 {
-                    _lastNetworkWarningTime = DateTime.UtcNow;
-                    _toastService?.ShowWarning("Network connection error: Please check your network connection.");
+                    ShowNetworkConnectionWarning("Network connection error: Please check your network connection.");
                 }
                 return _lastKnownActiveShifts ?? new List<CounterTimingDto>();
             }
+        }
+
+        private static bool IsNetworkConnectionFailure(Exception exception)
+        {
+            for (Exception? current = exception; current != null; current = current.InnerException)
+            {
+                if (current is HttpRequestException || current is System.Net.Sockets.SocketException)
+                    return true;
+            }
+
+            return false;
+        }
+
+        private void ShowNetworkConnectionWarning(string message)
+        {
+            if ((DateTime.UtcNow - _lastNetworkWarningTime).TotalSeconds <= 15)
+                return;
+
+            _lastNetworkWarningTime = DateTime.UtcNow;
+            _toastService?.ShowWarning(message);
         }
 
         public static bool IsShiftExpired(CounterTimingDto shift, LabSettingModel? setting, DateTime nowIndian, DateTime nowUtc)

@@ -412,20 +412,35 @@ namespace Booking.Services
         /// 6) GET ALL DUE COLLECTIONS
         /// GET /api/ItemMaster/getallduecollections
         /// </summary>
-        public async Task<(bool Success, string Message, List<PharmacyDueCollectionRecord> Data)> GetAllDueCollectionsAsync(string? overrideTenant = null)
+        public async Task<(bool Success, string Message, List<PharmacyDueCollectionRecord> Data)> GetAllDueCollectionsAsync(
+            string? overrideTenant = null,
+            DateTime? fromDate = null,
+            DateTime? toDate = null)
         {
             try
             {
                 var tenantCode = GetEffectiveTenantCode(overrideTenant);
                 var client = CreateHttpClient(tenantCode);
-                var url = !string.IsNullOrWhiteSpace(tenantCode)
-                    ? $"api/ItemMaster/getallduecollections?tenantcode={Uri.EscapeDataString(tenantCode)}"
-                    : "api/ItemMaster/getallduecollections";
+                var queryParams = new List<string>();
+                if (!string.IsNullOrWhiteSpace(tenantCode))
+                    queryParams.Add($"tenantcode={Uri.EscapeDataString(tenantCode)}");
+                if (fromDate.HasValue)
+                    queryParams.Add($"fromdate={fromDate.Value:yyyy-MM-dd}");
+                if (toDate.HasValue)
+                    queryParams.Add($"todate={toDate.Value:yyyy-MM-dd}");
+                var query = queryParams.Count > 0 ? $"?{string.Join("&", queryParams)}" : "";
+                var url = $"api/ItemMaster/getallduecollections{query}";
 
                 var response = await client.GetAsync(url);
                 if (!response.IsSuccessStatusCode && !string.IsNullOrWhiteSpace(tenantCode) && response.StatusCode == System.Net.HttpStatusCode.NotFound)
                 {
-                    response = await client.GetAsync("api/ItemMaster/getallduecollections");
+                    var fallbackParams = new List<string>();
+                    if (fromDate.HasValue)
+                        fallbackParams.Add($"fromdate={fromDate.Value:yyyy-MM-dd}");
+                    if (toDate.HasValue)
+                        fallbackParams.Add($"todate={toDate.Value:yyyy-MM-dd}");
+                    var fallbackQuery = fallbackParams.Count > 0 ? $"?{string.Join("&", fallbackParams)}" : "";
+                    response = await client.GetAsync($"api/ItemMaster/getallduecollections{fallbackQuery}");
                 }
 
                 var json = await response.Content.ReadAsStringAsync();

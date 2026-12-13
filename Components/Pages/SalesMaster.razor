@@ -171,21 +171,21 @@
                             </div>
                             <div class="header-card-text">
                                 <h2 class="header-card-heading">Pharmacy Billing</h2>
-                                @if (AccountSummaryReport?.categories != null ||
-                                     (!isAccountSummaryLoading && !string.IsNullOrWhiteSpace(accountSummaryHeaderError)))
-                                {
-                                    <div class="header-card-subheading">
-                                        <span class="status-dot"></span>
-                                        @if (AccountSummaryReport?.categories != null)
-                                        {
-                                            <span>Total billing : @AccountSummaryPharmacyBillCount</span>
-                                        }
-                                        else
-                                        {
-                                            <span>Account summary unavailable</span>
-                                        }
-                                    </div>
-                                }
+                                <div class="header-card-subheading">
+                                    <span class="status-dot"></span>
+                                    @if (IsLoading)
+                                    {
+                                        <span>Loading sales...</span>
+                                    }
+                                    else if (!string.IsNullOrWhiteSpace(LoadErrorMessage))
+                                    {
+                                        <span>Sales data unavailable</span>
+                                    }
+                                    else
+                                    {
+                                        <span>Total billing : @SalesBillCount</span>
+                                    }
+                                </div>
                             </div>
                         </div>
                     </div>
@@ -244,7 +244,7 @@
                 </div>
                 </div>
 
-                @if (AccountSummaryReport?.categories != null)
+                @if (SalesEndpointSummary != null || SalesList.Count > 0)
                 {
                     <div class="pharmacy-header-summary pharmacy-billing-summary">
                         <div class="pharmacy-summary-item pharmacy-summary-detail-trigger"
@@ -330,10 +330,6 @@
                             <strong>@BalanceAmountDisplay</strong>
                         </div>
                     </div>
-                }
-                else if (!isAccountSummaryLoading && !string.IsNullOrWhiteSpace(accountSummaryHeaderError))
-                {
-                    <div class="alert alert-danger py-2 mb-0" role="alert">@accountSummaryHeaderError</div>
                 }
             </div>
 
@@ -8248,31 +8244,15 @@
                (sale.warehousefield?.Contains(warehouseName, StringComparison.OrdinalIgnoreCase) ?? false);
     }
 
-    private IEnumerable<HmsOpCategoryAmountRow> AccountSummaryPharmacyRows =>
-        AccountSummaryReport?.categories?
-            .Where(row => !string.IsNullOrWhiteSpace(row.category) &&
-                          row.category.Contains("PHARMACY", StringComparison.OrdinalIgnoreCase) &&
-                          !row.category.Contains("SALES RETURN", StringComparison.OrdinalIgnoreCase))
-        ?? Enumerable.Empty<HmsOpCategoryAmountRow>();
-    private int AccountSummaryPharmacyBillCount => AccountSummaryReport?.categories == null
-        ? SalesInSelectedPeriod.Count()
-        : AccountSummaryPharmacyRows.Sum(row => row.bill_count);
-    private decimal TotalGrossAmount => AccountSummaryReport?.categories == null
-        ? SalesInSelectedPeriod.Sum(s => s.grossamount)
-        : (decimal)AccountSummaryPharmacyRows.Sum(row => row.gross_amount != 0 ? row.gross_amount : row.gross);
-    private decimal TotalSalesAmount => AccountSummaryReport?.categories == null
-        ? SalesInSelectedPeriod.Sum(s => s.netamount)
-        : (decimal)AccountSummaryPharmacyRows.Sum(row =>
-            row.net_amount != 0 ? row.net_amount :
-            row.net != 0 ? row.net :
-            (row.gross_amount != 0 ? row.gross_amount : row.gross) -
-            (row.discount_amount != 0 ? row.discount_amount : row.discount));
-    private decimal TotalDiscountAmount => AccountSummaryReport?.categories == null
-        ? SalesInSelectedPeriod.Sum(s => s.discountamount)
-        : (decimal)AccountSummaryPharmacyRows.Sum(row =>
-            row.discount_amount != 0 ? row.discount_amount : row.discount);
+    private int SalesBillCount => SalesEndpointSummary?.bill_count ?? SalesInSelectedPeriod.Count();
+    private decimal TotalGrossAmount =>
+        SalesEndpointSummary?.gross_amount ?? SalesInSelectedPeriod.Sum(s => s.grossamount);
+    private decimal TotalSalesAmount =>
+        SalesEndpointSummary?.net_amount ?? SalesInSelectedPeriod.Sum(s => s.netamount);
+    private decimal TotalDiscountAmount =>
+        SalesEndpointSummary?.discount_amount ?? SalesInSelectedPeriod.Sum(s => s.discountamount);
     private decimal TotalRoundOffAmount =>
-        (decimal)AccountSummaryPharmacyRows.Sum(row => row.roundoff);
+        SalesEndpointSummary?.roundoff ?? SalesInSelectedPeriod.Sum(s => s.roundoff);
 
     private IEnumerable<PharmacyDueCollectionRecord> DueCollectionsInSelectedPeriod
     {
@@ -8331,9 +8311,10 @@
     }
 
     private decimal DirectDueCollected => DueCollectionsInSelectedPeriod.Sum(r => r.master?.totalcollectedamount ?? 0);
-    private decimal TotalDueCollected => AccountSummaryOldDueCollected;
+    private decimal TotalDueCollected => DirectDueCollected;
     private decimal TotalDirectCollectedAmount => DirectlyCollectedSales.Sum(GetDirectlyCollectedAmount);
-    private decimal TotalCollectedAmount => AccountSummaryCollectedAmount;
+    private decimal TotalCollectedAmount =>
+        SalesEndpointSummary?.collected_amount ?? TotalDirectCollectedAmount;
     private static decimal GetDirectlyCollectedAmount(sales_master sale)
     {
         if (sale.collectedamount > 0m)
@@ -8344,48 +8325,18 @@
         return IsSalesCollected(sale) ? sale.netamount : 0m;
     }
 
-    private HmsOpCategoryCollectionResponse? AccountSummaryReport;
-    private int accountSummaryRequestVersion;
-    private bool isAccountSummaryLoading;
-    private string accountSummaryHeaderError = "";
-    private decimal AccountSummaryCollectedAmount
+    private sealed class SalesListSummary
     {
-        get
-        {
-            if (AccountSummaryReport?.categories == null)
-            {
-                return (decimal)TotalDirectCollectedAmount;
-            }
-
-            return (decimal)AccountSummaryPharmacyRows
-                .Sum(row => row.collected_amount != 0 ? row.collected_amount : row.collected);
-        }
+        public int? bill_count { get; set; }
+        public decimal? gross_amount { get; set; }
+        public decimal? discount_amount { get; set; }
+        public decimal? roundoff { get; set; }
+        public decimal? net_amount { get; set; }
+        public decimal? collected_amount { get; set; }
+        public decimal? sales_return_amount { get; set; }
     }
 
-    private decimal AccountSummaryOldDueCollected
-    {
-        get
-        {
-            if (AccountSummaryReport == null)
-            {
-                return (decimal)DirectDueCollected;
-            }
-
-            var pharmacyRows = AccountSummaryPharmacyRows.ToList();
-
-            if (pharmacyRows?.Any(row => row.due_collected.HasValue) == true)
-            {
-                return (decimal)pharmacyRows.Sum(row => row.due_collected.GetValueOrDefault());
-            }
-
-            if (AccountSummaryReport.total_due_cleared != 0)
-            {
-                return (decimal)AccountSummaryReport.total_due_cleared;
-            }
-
-            return (decimal)AccountSummaryReport.due_cleared_today;
-        }
-    }
+    private SalesListSummary? SalesEndpointSummary;
     private decimal GetTotalCollectedForPaymode(PaymodeMasterModel paymode)
     {
         var directlyCollected = DirectlyCollectedSales.Sum(sale => GetDirectlyCollectedForPaymode(sale, paymode));
@@ -8708,13 +8659,9 @@
         }
     }
 
-    private bool AccountSummarySalesReturnAvailable =>
-        AccountSummaryPharmacyRows.Any(row => row.sales_return.HasValue);
-    private decimal TotalSalesReturnAmount => AccountSummarySalesReturnAvailable
-        ? (decimal)AccountSummaryPharmacyRows.Sum(row => row.sales_return.GetValueOrDefault())
-        : SalesReturnsInSelectedPeriod
-            .Where(r => !r.deleted)
-            .Sum(r => r.amount);
+    private decimal TotalSalesReturnAmount =>
+        SalesEndpointSummary?.sales_return_amount ??
+        SalesReturnsInSelectedPeriod.Where(r => !r.deleted).Sum(r => r.amount);
     private decimal TotalAmount => TotalSalesAmount - TotalSalesReturnAmount + TotalDueCollected;
     private decimal TotalFinalCollected => TotalCollectedAmount + TotalDueCollected - TotalSalesReturnAmount;
     private decimal TotalBillCollectedAmount => SalesInSelectedPeriod
@@ -8724,18 +8671,18 @@
     private static decimal GetCollectedBillAmount(sales_master sale) =>
         sale.collectedamount + sale.paidviareceipt;
     private string SalesReturnAmountDisplay =>
-        AccountSummarySalesReturnAvailable || SalesReturnLoadError == null
+        SalesReturnLoadError == null || SalesEndpointSummary?.sales_return_amount != null
             ? $"₹{TotalSalesReturnAmount:N2}"
             : "Unavailable";
     private string NetIncomeDisplay =>
-        AccountSummarySalesReturnAvailable || SalesReturnLoadError == null
+        SalesReturnLoadError == null || SalesEndpointSummary?.sales_return_amount != null
             ? $"₹{TotalSalesAmount - TotalSalesReturnAmount:N2}"
             : "Unavailable";
     private string TotalAmountDisplay => $"₹{TotalAmount:N2}";
     private string BalanceAmountDisplay => $"₹{TotalBalance:N2}";
     private string FinalCollectedDisplay =>
-        (AccountSummarySalesReturnAvailable || SalesReturnLoadError == null) &&
-        (AccountSummaryReport != null || DueCollectionLoadError == null)
+        (SalesReturnLoadError == null || SalesEndpointSummary?.sales_return_amount != null) &&
+        DueCollectionLoadError == null
             ? $"₹{TotalFinalCollected:N2}"
             : "Unavailable";
     private string BillCollectedAmountDisplay =>
@@ -8744,7 +8691,7 @@
             : $"₹{TotalBillCollectedAmount:N2}";
     private string SalesReturnSummaryTitle => SalesReturnLoadError ?? "Sales return amount for the selected date range.";
     private string DueCollectedDisplay =>
-        AccountSummaryReport != null || DueCollectionLoadError == null
+        DueCollectionLoadError == null
             ? $"₹{TotalDueCollected:N2}"
             : "Unavailable";
     private string CollectedAmountDisplay => $"₹{TotalCollectedAmount:N2}";
@@ -8838,183 +8785,21 @@
     private async Task OnFilterChanged()
     {
         CurrentPage = 1;
-        await LoadAccountSummaryTotalsAsync();
+        if (selectedReportFromDate == default ||
+            selectedReportToDate == default ||
+            selectedReportFromDate.Date > selectedReportToDate.Date)
+        {
+            SalesEndpointSummary = null;
+            return;
+        }
+
+        await LoadSales();
     }
 
     private Task OnWarehouseFilterChanged()
     {
         CurrentPage = 1;
         return Task.CompletedTask;
-    }
-
-    private async Task LoadAccountSummaryTotalsAsync()
-    {
-        var requestVersion = ++accountSummaryRequestVersion;
-        accountSummaryHeaderError = "";
-        AccountSummaryReport = null;
-
-        if (selectedReportFromDate == default ||
-            selectedReportToDate == default ||
-            selectedReportFromDate.Date > selectedReportToDate.Date)
-        {
-            isAccountSummaryLoading = false;
-            await InvokeAsync(StateHasChanged);
-            return;
-        }
-
-        isAccountSummaryLoading = true;
-        await InvokeAsync(StateHasChanged);
-
-        try
-        {
-            if (string.IsNullOrWhiteSpace(DefaultTenant))
-            {
-                var tenantCodeResult = await _sessionStorage.GetAsync<string>("tenant_code");
-                if (tenantCodeResult.Success && !string.IsNullOrWhiteSpace(tenantCodeResult.Value))
-                {
-                    DefaultTenant = tenantCodeResult.Value;
-                }
-            }
-
-            var client = ClientFactory.CreateClient("Medico");
-            client.DefaultRequestHeaders.Remove("tenant_code");
-            client.DefaultRequestHeaders.Remove("tenantcode");
-            client.DefaultRequestHeaders.TryAddWithoutValidation("tenant_code", DefaultTenant);
-            client.DefaultRequestHeaders.TryAddWithoutValidation("tenantcode", DefaultTenant);
-            if (!string.IsNullOrWhiteSpace(AuthToken))
-            {
-                client.DefaultRequestHeaders.Authorization =
-                    new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", AuthToken);
-            }
-
-            var queryParams = new List<string>
-            {
-                $"fromdate={selectedReportFromDate:yyyy-MM-dd}",
-                $"todate={selectedReportToDate:yyyy-MM-dd}",
-                $"tenant_code={Uri.EscapeDataString(DefaultTenant)}"
-            };
-
-            using var response = await client.GetAsync(
-                $"api/HmsBilling/reports/fast-collection-summary?{string.Join("&", queryParams)}");
-            if (!response.IsSuccessStatusCode)
-            {
-                if (requestVersion == accountSummaryRequestVersion)
-                {
-                    AccountSummaryReport = null;
-                    accountSummaryHeaderError =
-                        $"Account Summary header could not be loaded (HTTP {(int)response.StatusCode}).";
-                }
-                return;
-            }
-
-            var json = await response.Content.ReadAsStringAsync();
-            var report = DeserializeAccountSummaryReport(json);
-            if (requestVersion == accountSummaryRequestVersion)
-            {
-                AccountSummaryReport = report;
-                if (report?.categories == null)
-                {
-                    accountSummaryHeaderError = "Account Summary header data was unavailable.";
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"[SalesMaster] Unable to load Account Summary totals: {ex.Message}");
-            if (requestVersion == accountSummaryRequestVersion)
-            {
-                AccountSummaryReport = null;
-                accountSummaryHeaderError = "Account Summary header could not be loaded.";
-            }
-        }
-        finally
-        {
-            if (requestVersion == accountSummaryRequestVersion)
-            {
-                isAccountSummaryLoading = false;
-                await InvokeAsync(StateHasChanged);
-            }
-        }
-    }
-
-    private static HmsOpCategoryCollectionResponse? DeserializeAccountSummaryReport(string json)
-    {
-        using var document = JsonDocument.Parse(json);
-        var root = document.RootElement;
-
-        while (root.ValueKind == JsonValueKind.Object)
-        {
-            JsonElement? payload = null;
-            foreach (var property in root.EnumerateObject())
-            {
-                if (property.Value.ValueKind == JsonValueKind.Object &&
-                    (string.Equals(property.Name, "data", StringComparison.OrdinalIgnoreCase) ||
-                     string.Equals(property.Name, "result", StringComparison.OrdinalIgnoreCase) ||
-                     string.Equals(property.Name, "value", StringComparison.OrdinalIgnoreCase)))
-                {
-                    payload = property.Value;
-                    break;
-                }
-            }
-
-            if (!payload.HasValue)
-            {
-                break;
-            }
-            root = payload.Value;
-        }
-
-        var rootFields = root.ValueKind == JsonValueKind.Object
-            ? root.EnumerateObject().Select(property => property.Name).ToHashSet(StringComparer.OrdinalIgnoreCase)
-            : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (!rootFields.Contains("totals") || !rootFields.Contains("department_summary"))
-        {
-            return null;
-        }
-
-        var fastSummary = JsonSerializer.Deserialize<HmsFastCollectionSummaryResponse>(
-            root.GetRawText(),
-            new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-        if (fastSummary == null)
-        {
-            return null;
-        }
-
-        var categories = fastSummary.department_summary
-            .Select(department => new HmsOpCategoryAmountRow
-            {
-                category = department.dept,
-                visit_count = department.visit_count,
-                bill_count = department.bill_count,
-                gross_amount = department.gross_amount,
-                discount_amount = department.discount_amount,
-                roundoff = department.roundoff,
-                net_amount = department.net_amount,
-                collected_amount = department.collected_amount,
-                collected = department.collected_amount,
-                due_amount = department.due_amount,
-                due = department.due_amount,
-                advance_adjusted = department.advance_used,
-                total_collected = department.total_collected,
-                due_collected = department.due_collected,
-                sales_return = department.sales_return,
-                cancelled_bill_total_amount = department.cancelled_bill_total_amount
-            })
-            .ToList();
-
-        return new HmsOpCategoryCollectionResponse
-        {
-            fromdate = fastSummary.fromdate,
-            todate = fastSummary.todate,
-            total_gross = fastSummary.totals.gross_amount,
-            total_discount = fastSummary.totals.discount_amount,
-            total_net = fastSummary.totals.net_amount,
-            total_collected = fastSummary.totals.total_collected,
-            total_due = fastSummary.totals.due_amount,
-            total_due_cleared = fastSummary.totals.due_collected,
-            due_cleared_today = fastSummary.totals.due_collected,
-            categories = categories
-        };
     }
 
     private IEnumerable<sales_master> PagedSales => 
@@ -9152,7 +8937,6 @@
             }
             EvaluateRights();
 
-            var accountSummaryLoad = LoadAccountSummaryTotalsAsync();
             var salesMasterDataLoad = Task.WhenAll(
                 LoadSales(),
                 LoadSalesReturnLogs(),
@@ -9171,7 +8955,7 @@
                 LoadLabSetting(),
                 LoadPurchases(),
                 LoadPaymodesAsync());
-            await Task.WhenAll(accountSummaryLoad, salesMasterDataLoad);
+            await salesMasterDataLoad;
             await LoadBranchAndCounterFromSessionAsync();
             await LoadDraftTabsFromSessionAsync();
             await LoadBilledPrescriptionsFromSessionAsync();
@@ -9924,13 +9708,16 @@
         await SalesListLoadSemaphore.WaitAsync();
         IsLoading = true;
         LoadErrorMessage = null;
+        SalesEndpointSummary = null;
 
         try {
             StateHasChanged();
             var client = CreateClient();
             HttpResponseMessage response;
             try {
-                response = await client.GetAsync("api/ItemMaster/getsales");
+                var endpoint =
+                    $"api/ItemMaster/getsales?fromdate={selectedReportFromDate:yyyy-MM-dd}&todate={selectedReportToDate:yyyy-MM-dd}";
+                response = await client.GetAsync(endpoint);
             } catch (HttpRequestException httpEx) {
                 Console.WriteLine($"[SalesMaster] HTTP request exception: {httpEx.Message}");
                 LoadErrorMessage = $"Connection Error: Unable to connect to API ({httpEx.Message})";
@@ -9942,6 +9729,7 @@
             if (response.IsSuccessStatusCode) {
                 var responseContent = await response.Content.ReadAsStringAsync();
                 if (!string.IsNullOrWhiteSpace(responseContent)) {
+                    SalesEndpointSummary = ParseSalesListSummary(responseContent);
                     var masterList = ParseSalesListResponse(responseContent, out var parseErr);
                     SalesList = masterList ?? new();
                     if (!string.IsNullOrEmpty(parseErr)) {
@@ -13048,6 +12836,48 @@
         d.taxamount = 0;
 
         return d;
+    }
+
+    private static SalesListSummary? ParseSalesListSummary(string json)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            var root = document.RootElement;
+            var options = new JsonSerializerOptions
+            {
+                PropertyNameCaseInsensitive = true,
+                NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowReadingFromString
+            };
+
+            for (var depth = 0; depth < 4 && root.ValueKind == JsonValueKind.Object; depth++)
+            {
+                if (TryGetPropertyIgnoreCase(root, "summary", out var summary) &&
+                    summary.ValueKind == JsonValueKind.Object)
+                {
+                    return JsonSerializer.Deserialize<SalesListSummary>(summary.GetRawText(), options);
+                }
+
+                if (TryGetPropertyIgnoreCase(root, "data", out var data) ||
+                    TryGetPropertyIgnoreCase(root, "result", out data) ||
+                    TryGetPropertyIgnoreCase(root, "value", out data))
+                {
+                    if (data.ValueKind == JsonValueKind.Object)
+                    {
+                        root = data;
+                        continue;
+                    }
+                }
+
+                break;
+            }
+        }
+        catch (JsonException ex)
+        {
+            Console.WriteLine($"[SalesMaster] Could not parse sales summary: {ex.Message}");
+        }
+
+        return null;
     }
 
     private List<sales_master> ParseSalesListResponse(string json, out string? parseError)

@@ -5755,13 +5755,7 @@
             await Task.WhenAll(
                 LoadBranchesAsync(),
                 LoadCountersAsync(),
-                LoadPaymodesAsync(),
-                LoadPharmacySalesAsync(),
-                LoadDoctorsAsync(),
-                LoadOpRegistrationsLookupAsync(),
-                LoadIpRegistrationsLookupAsync(),
-                LoadDueTotalsAsync(),
-                LoadAdvanceDataAsync()
+                LoadPaymodesAsync()
             );
 
             if (TenantState.BranchCode > 0) filter.bhcode = TenantState.BranchCode;
@@ -5777,7 +5771,7 @@
             }
             else
             {
-                await LoadBillsAsync();
+                await LoadBillsAsync(loadLookups: false, loadCalculations: false);
             }
         }
     }
@@ -5889,7 +5883,16 @@
 
                 if (hasViewRight)
                 {
-                    await LoadPharmacySalesAsync();
+                    var supportingDataTask = Task.WhenAll(
+                        LoadDoctorsAsync(),
+                        LoadOpRegistrationsLookupAsync(),
+                        LoadIpRegistrationsLookupAsync(),
+                        LoadAdvanceDataAsync());
+
+                    await LoadPharmacySalesAsync(loadTotals: false);
+                    await Task.WhenAll(LoadHospitalTotalsAsync(), LoadDueTotalsAsync());
+                    await supportingDataTask;
+
                     if (SelectedSalesReturnCode.HasValue && SelectedSalesReturnCode.Value > 0)
                     {
                         billingSource = "SALES_RETURN";
@@ -5994,7 +5997,9 @@
         await LoadBillsAsync();
     }
 
-    private async Task LoadBillsAsync()
+    private Task LoadBillsAsync() => LoadBillsAsync(loadLookups: true, loadCalculations: true);
+
+    private async Task LoadBillsAsync(bool loadLookups, bool loadCalculations)
     {
         if (billingSource == "PHARMACY")
         {
@@ -6011,15 +6016,15 @@
         isLoading = true;
         StateHasChanged();
 
-        if (!cachedOpRegistrations.Any())
+        if (loadLookups && !cachedOpRegistrations.Any())
         {
             await LoadOpRegistrationsLookupAsync();
         }
-        if (!cachedIpRegistrations.Any())
+        if (loadLookups && !cachedIpRegistrations.Any())
         {
             await LoadIpRegistrationsLookupAsync();
         }
-        if (!doctorsList.Any())
+        if (loadLookups && !doctorsList.Any())
         {
             await LoadDoctorsAsync();
         }
@@ -6047,7 +6052,10 @@
             }
 
             billsList = await HmsBillingService.ListBillsAsync(filter);
-            await Task.WhenAll(LoadHospitalTotalsAsync(), LoadDueTotalsAsync());
+            if (loadCalculations)
+            {
+                await Task.WhenAll(LoadHospitalTotalsAsync(), LoadDueTotalsAsync());
+            }
             if (isPayModeSelected)
             {
                 await LoadPayModeCollectionAsync();
@@ -7457,7 +7465,7 @@
         return client;
     }
 
-    private async Task LoadPharmacySalesAsync()
+    private async Task LoadPharmacySalesAsync(bool loadTotals = true)
     {
         if (billingSource == "PHARMACY")
         {
@@ -7468,7 +7476,15 @@
         try
         {
             var client = CreateDoctorApiClient();
-            var response = await client.GetStringAsync("api/ItemMaster/getsales");
+            var queryParams = new List<string>();
+            if (filter.fromdate.HasValue)
+                queryParams.Add($"fromdate={filter.fromdate.Value:yyyy-MM-dd}");
+            if (filter.todate.HasValue)
+                queryParams.Add($"todate={filter.todate.Value:yyyy-MM-dd}");
+            var endpoint = "api/ItemMaster/getsales";
+            if (queryParams.Count > 0)
+                endpoint += "?" + string.Join("&", queryParams);
+            var response = await client.GetStringAsync(endpoint);
             if (!string.IsNullOrWhiteSpace(response))
             {
                 PharmacySalesList = ParsePharmacySalesListResponse(response);
@@ -7477,7 +7493,10 @@
             {
                 PharmacySalesList = new();
             }
-            await Task.WhenAll(LoadHospitalTotalsAsync(), LoadDueTotalsAsync());
+            if (loadTotals)
+            {
+                await Task.WhenAll(LoadHospitalTotalsAsync(), LoadDueTotalsAsync());
+            }
         }
         catch (Exception ex)
         {

@@ -53,11 +53,11 @@
     <section class="advice-filter-card" aria-label="Payment filters">
         <label class="advice-filter-field">
             <span>From date</span>
-            <input type="date" @bind="fromDate" aria-label="From date" />
+            <input type="date" @bind="fromDate" @bind:after="LoadAdviceRecordsAsync" aria-label="From date" />
         </label>
         <label class="advice-filter-field">
             <span>To date</span>
-            <input type="date" @bind="toDate" aria-label="To date" />
+            <input type="date" @bind="toDate" @bind:after="LoadAdviceRecordsAsync" aria-label="To date" />
         </label>
         <label class="advice-filter-search">
             <span>Search</span>
@@ -295,20 +295,21 @@
 
     private IEnumerable<DoctorCashAdviceModel> FilteredRecords =>
         activeRecords.Where(record =>
-            IsWithinDateRange(record) &&
             (string.IsNullOrWhiteSpace(searchText) ||
              GetDoctorName(record.dcode).Contains(searchText.Trim(), StringComparison.OrdinalIgnoreCase) ||
              GetPayments(record).Any(payment => payment.Name.Contains(searchText.Trim(), StringComparison.OrdinalIgnoreCase)) ||
              record.amount.ToString("0.00", CultureInfo.InvariantCulture).Contains(searchText.Trim(), StringComparison.OrdinalIgnoreCase)));
 
-    private static DateTime GetAdviceDate(DoctorCashAdviceModel record) =>
-        Booking.Helpers.DateTimeExtensions.ToIndianTime(record.entereddate).Date;
-
-    private bool IsWithinDateRange(DoctorCashAdviceModel record)
+    private string GetAdviceRequestPath()
     {
-        var date = GetAdviceDate(record);
-        return (!fromDate.HasValue || date >= fromDate.Value.Date) &&
-               (!toDate.HasValue || date <= toDate.Value.Date);
+        var queryParams = new List<string>();
+        if (fromDate.HasValue)
+            queryParams.Add($"fromdate={fromDate.Value:yyyy-MM-dd}");
+        if (toDate.HasValue)
+            queryParams.Add($"todate={toDate.Value:yyyy-MM-dd}");
+        return queryParams.Count == 0
+            ? "api/DoctorCashAdvice/get"
+            : $"api/DoctorCashAdvice/get?{string.Join("&", queryParams)}";
     }
 
     private static string FormatAdviceDate(DateTime date) =>
@@ -316,12 +317,13 @@
             ? "-"
             : Booking.Helpers.DateTimeExtensions.ToIndianTime(date).ToString("dd-MM-yyyy", CultureInfo.InvariantCulture);
 
-    private void ResetFilters()
+    private async Task ResetFilters()
     {
         var today = Booking.Helpers.DateTimeExtensions.ToIndianTime(DateTime.UtcNow).Date;
         fromDate = today;
         toDate = today;
         searchText = string.Empty;
+        await LoadAdviceRecordsAsync();
     }
 
     protected override async Task OnInitializedAsync()
@@ -336,7 +338,7 @@
         try
         {
             var client = HttpClientFactory.CreateClient("Medico");
-            var adviceTask = GetListAsync<DoctorCashAdviceModel>(client, "api/DoctorCashAdvice/get");
+            var adviceTask = GetListAsync<DoctorCashAdviceModel>(client, GetAdviceRequestPath());
             var doctorsTask = GetListAsync<DoctorMasterModel>(client, "api/DoctorMaster/get");
             var paymodesTask = GetListAsync<PaymodeMasterModel>(client, "api/PaymodeMaster/get");
             await Task.WhenAll(adviceTask, doctorsTask, paymodesTask);
@@ -355,6 +357,27 @@
                 .OrderBy(paymode => paymode.orderno)
                 .ThenBy(GetPaymodeName, StringComparer.CurrentCultureIgnoreCase)
                 .ToList();
+        }
+        catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or OperationCanceledException)
+        {
+            pageError = $"Unable to load visiting doctor payments: {ex.Message}";
+        }
+        finally
+        {
+            isLoading = false;
+        }
+    }
+
+    private async Task LoadAdviceRecordsAsync()
+    {
+        isLoading = true;
+        pageError = "";
+        try
+        {
+            var client = HttpClientFactory.CreateClient("Medico");
+            var records = await GetListAsync<DoctorCashAdviceModel>(client, GetAdviceRequestPath());
+            adviceRecords.Clear();
+            adviceRecords.AddRange(records);
         }
         catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException or OperationCanceledException)
         {

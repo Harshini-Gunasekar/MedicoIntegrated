@@ -16,10 +16,8 @@
 @inject ToastService ToastService
 @inject IJSRuntime JSRuntime
 @inject NavigationManager Navigation
-@inject IHttpClientFactory ClientFactory
 @inject Microsoft.AspNetCore.Components.Server.ProtectedBrowserStorage.ProtectedLocalStorage _sessionStorage
 @inject SharedComponents.Rcl.Services.TenantSessionState TenantState
-@inject LabSettingService LabSettingService
 @inject Booking.Services.RoleMasterService RoleService
 @implements IDisposable
 
@@ -347,7 +345,6 @@ else
     private bool isLoading = false;
 
     private string TenantCode = "";
-    private string AuthToken = "";
     private int currentUserCode = 0;
     private bool hasViewRight = false;
     private bool hasCreateRight = false;
@@ -575,11 +572,14 @@ else
         if (hasViewRight)
         {
             isLoading = true;
-            if (!Embedded)
+            if (Embedded)
             {
-                await LoadTransfers();
+                await LoadMetadata();
             }
-            await LoadMetadata();
+            else
+            {
+                await Task.WhenAll(LoadTransfers(), LoadMetadata());
+            }
             isLoading = false;
             await TryOpenInitialTransferAsync();
         }
@@ -593,9 +593,6 @@ else
             {
                 var tenantCodeResult = await _sessionStorage.GetAsync<string>("tenant_code");
                 TenantCode = tenantCodeResult.Success ? tenantCodeResult.Value ?? "" : "";
-
-                var tokenResult = await _sessionStorage.GetAsync<string>("authToken");
-                AuthToken = tokenResult.Success ? tokenResult.Value ?? "" : "";
 
                 if (currentUserCode <= 0)
                 {
@@ -614,27 +611,17 @@ else
 
                 if (hasViewRight)
                 {
-                    isLoading = true;
-                    StateHasChanged();
                     if (Embedded)
                     {
                         if (InitialPatient != null && !customers.Any(customer => customer.custid == InitialPatient.custid))
                         {
                             customers.Add(InitialPatient);
                         }
-                    }
-                    else
-                    {
-                        await LoadCustomersAsync();
-                    }
-                    if (!Embedded && (transfers == null || !transfers.Any()))
-                    {
-                        await LoadTransfers();
-                        await LoadMetadata();
-                    }
-                    else if (Embedded && !embeddedMetadataLoaded && !embeddedMetadataLoading)
-                    {
-                        await LoadMetadata();
+
+                        if (!embeddedMetadataLoaded && !embeddedMetadataLoading)
+                        {
+                            await LoadMetadata();
+                        }
                     }
                 }
                 await TryOpenInitialTransferAsync();
@@ -694,15 +681,6 @@ else
 
     private string GetPatientName(decimal? custId, string? lastVisitIdOrAdmissionName = null)
     {
-        if (custId.HasValue && custId.Value > 0)
-        {
-            var c = customers.FirstOrDefault(c => c.custid.ToString() == custId.Value.ToString() || c.custid == custId.Value);
-            if (c != null && !string.IsNullOrWhiteSpace(c.name))
-                return c.name;
-            if (c != null && !string.IsNullOrWhiteSpace(c.namewithinitials))
-                return c.namewithinitials;
-        }
-
         if (!string.IsNullOrWhiteSpace(lastVisitIdOrAdmissionName))
         {
             if (Guid.TryParse(lastVisitIdOrAdmissionName, out var ipGuid))
@@ -716,10 +694,6 @@ else
                         return pName;
                 }
             }
-            else
-            {
-                return lastVisitIdOrAdmissionName;
-            }
         }
 
         if (custId.HasValue && custId.Value > 0)
@@ -732,6 +706,22 @@ else
                 if (!string.IsNullOrWhiteSpace(pName))
                     return pName;
             }
+        }
+
+        if (!string.IsNullOrWhiteSpace(lastVisitIdOrAdmissionName) &&
+            !Guid.TryParse(lastVisitIdOrAdmissionName, out _))
+        {
+            return lastVisitIdOrAdmissionName;
+        }
+
+        if (custId.HasValue && custId.Value > 0)
+        {
+            var customer = customers.FirstOrDefault(
+                item => item.custid.ToString() == custId.Value.ToString() || item.custid == custId.Value);
+            if (!string.IsNullOrWhiteSpace(customer?.name))
+                return customer.name;
+            if (!string.IsNullOrWhiteSpace(customer?.namewithinitials))
+                return customer.namewithinitials;
         }
 
         return "-";
@@ -755,7 +745,7 @@ else
             : null;
 
         var details = new List<string>();
-        var ageYears = customer?.ageyears ?? admission?.ageyears ?? 0;
+        var ageYears = admission?.ageyears ?? customer?.ageyears ?? 0;
         if (ageYears > 0)
         {
             details.Add($"{ageYears}Y");
@@ -786,133 +776,6 @@ else
             : patientName;
     }
 
-    private async Task<SharedComponents.Rcl.Models.CustomerModel?> FetchCustomerByIdAsync(decimal custId)
-    {
-        try
-        {
-            var client = ClientFactory.CreateClient("LabCareUrl");
-            if (!string.IsNullOrEmpty(TenantCode))
-            {
-                client.DefaultRequestHeaders.Remove("tenant_code");
-                client.DefaultRequestHeaders.Add("tenant_code", TenantCode);
-            }
-            if (!string.IsNullOrEmpty(AuthToken))
-            {
-                client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", AuthToken);
-            }
-
-            var response = await client.GetAsync($"api/Customer/get?custid={custId}");
-            if (response.IsSuccessStatusCode)
-            {
-                var rawJson = (await response.Content.ReadAsStringAsync())?.Trim() ?? "";
-                if (!string.IsNullOrWhiteSpace(rawJson))
-                {
-                    if (rawJson.StartsWith("["))
-                    {
-                        var list = JsonConvert.DeserializeObject<List<SharedComponents.Rcl.Models.CustomerModel>>(rawJson);
-                        var found = list?.FirstOrDefault(c => c.custid == custId) ?? list?.FirstOrDefault();
-                        if (found != null && !string.IsNullOrWhiteSpace(found.name)) return found;
-                    }
-                    else if (rawJson.StartsWith("{"))
-                    {
-                        var cust = JsonConvert.DeserializeObject<SharedComponents.Rcl.Models.CustomerModel>(rawJson);
-                        if (cust != null && !string.IsNullOrWhiteSpace(cust.name)) return cust;
-                    }
-                }
-            }
-
-            // Fallback to search
-            var searchResp = await client.GetAsync($"api/Customer/search?key={custId}");
-            if (searchResp.IsSuccessStatusCode)
-            {
-                var rawJson = (await searchResp.Content.ReadAsStringAsync())?.Trim() ?? "";
-                if (!string.IsNullOrWhiteSpace(rawJson))
-                {
-                    if (rawJson.StartsWith("["))
-                    {
-                        var list = JsonConvert.DeserializeObject<List<SharedComponents.Rcl.Models.CustomerModel>>(rawJson);
-                        var found = list?.FirstOrDefault(c => c.custid == custId) ?? list?.FirstOrDefault();
-                        if (found != null && !string.IsNullOrWhiteSpace(found.name)) return found;
-                    }
-                    else if (rawJson.StartsWith("{"))
-                    {
-                        var cust = JsonConvert.DeserializeObject<SharedComponents.Rcl.Models.CustomerModel>(rawJson);
-                        if (cust != null && !string.IsNullOrWhiteSpace(cust.name)) return cust;
-                    }
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"Error fetching customer by id {custId}: {ex.Message}");
-        }
-        return null;
-    }
-
-    private async Task EnsureCustomersForAdmissionsAsync()
-    {
-        try
-        {
-            var missingCustIds = activeAdmissions
-                .Select(a => a.custid)
-                .Where(id => id > 0 && !customers.Any(c => c.custid == id || c.custid.ToString() == id.ToString()))
-                .Distinct()
-                .ToList();
-
-            if (missingCustIds.Any())
-            {
-                foreach (var id in missingCustIds)
-                {
-                    var cust = await FetchCustomerByIdAsync(id);
-                    if (cust != null && !customers.Any(c => c.custid == cust.custid))
-                    {
-                        customers.Add(cust);
-                    }
-                }
-                StateHasChanged();
-            }
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"Error ensuring customers for admissions: {ex.Message}");
-        }
-    }
-
-    private async Task LoadCustomersAsync()
-    {
-        try
-        {
-            var client = ClientFactory.CreateClient("LabCareUrl");
-            if (!string.IsNullOrEmpty(TenantCode))
-            {
-                client.DefaultRequestHeaders.Remove("tenant_code");
-                client.DefaultRequestHeaders.Add("tenant_code", TenantCode);
-            }
-            if (!string.IsNullOrEmpty(AuthToken))
-            {
-                client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", AuthToken);
-            }
-
-            LabSettingModel? setting = null;
-            try { setting = await LabSettingService.GetLabSettingAsync(); } catch { }
-
-            string endpoint = (setting?.show_all_customers ?? true)
-                ? "api/Customer/partition?pagenumber=1&pagesize=1000"
-                : "api/customer/getcus";
-
-            var response = await client.GetAsync(endpoint);
-            if (response.IsSuccessStatusCode)
-            {
-                var json = await response.Content.ReadAsStringAsync();
-                customers = JsonConvert.DeserializeObject<List<SharedComponents.Rcl.Models.CustomerModel>>(json) ?? new();
-            }
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"Error loading customers: {ex.Message}");
-        }
-    }
-
     private async Task LoadTransfers()
     {
         try
@@ -938,34 +801,53 @@ else
 
         try
         {
-            floorsList = await FloorService.GetFloorMastersAsync();
-            roomTypes = await RoomTypeService.GetRoomTypeMastersAsync();
-            beds = await BedService.GetBedMastersAsync();
-            availableBeds = await BedService.GetAvailableBedsAsync();
-            activeAdmissions = Embedded && InitialIpAdmission != null
-                ? new() { InitialIpAdmission }
-                : await IpService.GetIpRegistrationsAsync("ADMITTED");
+            var useInitialAdmission = Embedded && InitialIpAdmission != null;
+            var floorsTask = FloorService.GetFloorMastersAsync();
+            var roomTypesTask = RoomTypeService.GetRoomTypeMastersAsync();
+            var bedsTask = BedService.GetBedMastersAsync();
+            var availableBedsTask = BedService.GetAvailableBedsAsync();
+            var admittedTask = useInitialAdmission
+                ? Task.FromResult(new List<IPRegistrationModel.IpRegistrationModel> { InitialIpAdmission! })
+                : IpService.GetIpRegistrationsAsync("ADMITTED");
+            var dischargedTask = useInitialAdmission
+                ? Task.FromResult(new List<IPRegistrationModel.IpRegistrationModel>())
+                : IpService.GetIpRegistrationsAsync("DISCHARGED");
+            var cancelledTask = useInitialAdmission
+                ? Task.FromResult(new List<IPRegistrationModel.IpRegistrationModel>())
+                : IpService.GetIpRegistrationsAsync("CANCELLED");
+            var nursesTask = NurseService.GetNurseMastersAsync();
 
-            nursesList = await NurseService.GetNurseMastersAsync();
+            await Task.WhenAll(
+                floorsTask,
+                roomTypesTask,
+                bedsTask,
+                availableBedsTask,
+                admittedTask,
+                dischargedTask,
+                cancelledTask,
+                nursesTask);
+
+            floorsList = await floorsTask;
+            roomTypes = await roomTypesTask;
+            beds = await bedsTask;
+            availableBeds = await availableBedsTask;
+            activeAdmissions = await admittedTask;
+            nursesList = await nursesTask;
             nursesList = nursesList.Where(n => n.deleted != true).ToList();
 
-            if (Embedded && InitialIpAdmission != null)
+            if (useInitialAdmission)
             {
-                ipRegistrations = new() { InitialIpAdmission };
+                ipRegistrations = new() { InitialIpAdmission! };
             }
             else
             {
-                var active = await IpService.GetIpRegistrationsAsync("ADMITTED");
-                var discharged = await IpService.GetIpRegistrationsAsync("DISCHARGED");
-                var cancelled = await IpService.GetIpRegistrationsAsync("CANCELLED");
-                ipRegistrations = active.Concat(discharged).Concat(cancelled).ToList();
+                ipRegistrations = activeAdmissions
+                    .Concat(await dischargedTask)
+                    .Concat(await cancelledTask)
+                    .ToList();
             }
 
-            if (!Embedded)
-            {
-                _ = EnsureCustomersForAdmissionsAsync();
-            }
-            else
+            if (Embedded)
             {
                 embeddedMetadataLoaded = true;
             }
@@ -1023,7 +905,6 @@ else
         _selectedTargetBedCode = "";
         showForm = true;
         isSubmitted = false;
-        _ = EnsureCustomersForAdmissionsAsync();
     }
 
     private async void OnAdmissionSelected(string val)
@@ -1063,16 +944,7 @@ else
             current.transbed = null;
             _selectedTargetBedCode = "";
 
-            var c = customers.FirstOrDefault(c => c.custid.ToString() == adm.custid.ToString() || c.custid == adm.custid);
-            if (c == null && adm.custid > 0)
-            {
-                c = await FetchCustomerByIdAsync(adm.custid);
-                if (c != null && !customers.Any(existing => existing.custid == c.custid))
-                {
-                    customers.Add(c);
-                }
-            }
-            current.custcode = c?.custcode;
+            current.custcode = adm.custcode;
             await InvokeAsync(StateHasChanged);
             PrintPayload();
         }
@@ -1146,7 +1018,6 @@ else
                 {
                     activeAdmissions = await IpService.GetIpRegistrationsAsync("ADMITTED");
                     availableBeds = await BedService.GetAvailableBedsAsync();
-                    _ = EnsureCustomersForAdmissionsAsync();
                 }
                 ToastService.ShowSuccess("Bed transfer completed successfully!");
                 showForm = false;
@@ -1222,7 +1093,6 @@ else
     {
         UpdateFilteredAdmissions();
         showAdmissionDropdown = true;
-        _ = EnsureCustomersForAdmissionsAsync();
     }
 
     private async Task HideAdmissionDropdownWithDelay()
@@ -1231,24 +1101,12 @@ else
         showAdmissionDropdown = false;
     }
 
-    private async Task SelectAdmissionFromDropdown(IPRegistrationModel.IpRegistrationModel a)
+    private Task SelectAdmissionFromDropdown(IPRegistrationModel.IpRegistrationModel a)
     {
         var patientName = GetPatientName(a.custid, a.GetPatientName());
         if (string.IsNullOrWhiteSpace(patientName) || patientName == "-")
         {
-            var fetched = await FetchCustomerByIdAsync(a.custid);
-            if (fetched != null)
-            {
-                if (!customers.Any(c => c.custid == fetched.custid))
-                {
-                    customers.Add(fetched);
-                }
-                patientName = fetched.name ?? fetched.namewithinitials ?? $"Patient #{a.custid}";
-            }
-            else
-            {
-                patientName = $"Patient #{a.custid}";
-            }
+            patientName = $"Patient #{a.custid}";
         }
         var selectedBedCode = Embedded && InitialIpId == a.ip_id && InitialCurrentBedCode.HasValue
             ? InitialCurrentBedCode
@@ -1262,6 +1120,7 @@ else
         showAdmissionDropdown = false;
         StateHasChanged();
         PrintPayload();
+        return Task.CompletedTask;
     }
 
     private void OnAdmissionSearchKeyDown(KeyboardEventArgs e)

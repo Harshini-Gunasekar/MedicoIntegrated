@@ -12,13 +12,22 @@ namespace Booking.Services
             _http = http;
         }
 
-        public async Task<List<IPRegistrationModel.IpRegistrationModel>> GetIpRegistrationsAsync(string? status = null)
+        public async Task<List<IPRegistrationModel.IpRegistrationModel>> GetIpRegistrationsAsync(
+            string? status = null,
+            DateTime? fromDate = null,
+            DateTime? toDate = null)
         {
-            if (string.IsNullOrWhiteSpace(status) || status.Equals("ALL", StringComparison.OrdinalIgnoreCase))
-            {
-                return await FetchIpListAsync("api/IpRegistration/get");
-            }
-            return await FetchIpListAsync($"api/IpRegistration/get?ip_status={status}");
+            var queryParams = new List<string>();
+            if (!string.IsNullOrWhiteSpace(status) && !status.Equals("ALL", StringComparison.OrdinalIgnoreCase))
+                queryParams.Add($"ip_status={Uri.EscapeDataString(status)}");
+            if (fromDate.HasValue)
+                queryParams.Add($"from_date={fromDate.Value:yyyy-MM-dd}");
+            if (toDate.HasValue)
+                queryParams.Add($"to_date={toDate.Value:yyyy-MM-dd}");
+            var endpoint = "api/IpRegistration/get";
+            if (queryParams.Count > 0)
+                endpoint += "?" + string.Join("&", queryParams);
+            return await FetchIpListAsync(endpoint);
         }
 
         public async Task<List<IPRegistrationModel.IpRegistrationModel>> GetActiveAdmissionsAsync()

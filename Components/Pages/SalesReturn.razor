@@ -1188,7 +1188,7 @@
     private bool IsSaving = false;
     private bool IsPageLoading = true;
     private bool IsLoadingLogs = false;
-    private bool IsLoadingPatientNames = false;
+    private bool HasLoadedReturnFormData = false;
     private string SearchText = "";
     private DateTime? FilterLogFromDate = DateTime.Now.Date;
     private DateTime? FilterLogToDate = DateTime.Now.Date;
@@ -1305,17 +1305,7 @@
             IsLoadingLogs = true;
             StateHasChanged();
 
-            await Task.WhenAll(
-                LoadBranchListAsync(),
-                LoadCounterListAsync(),
-                LoadItems(),
-                LoadStocks(),
-                LoadWarehouses(),
-                LoadPatientsAndSales(),
-                LoadSalesReturnLogs(),
-                LoadActiveReturnShiftsAsync());
-            SetDefaultReturnBranchAndCounter();
-            ResetForm();
+            await LoadSalesReturnLogs();
             IsPageLoading = false;
             StateHasChanged();
         }
@@ -1553,7 +1543,23 @@
             return;
         }
 
-        await LoadActiveReturnShiftsAsync();
+        if (!HasLoadedReturnFormData)
+        {
+            await Task.WhenAll(
+                LoadBranchListAsync(),
+                LoadCounterListAsync(),
+                LoadItems(),
+                LoadStocks(),
+                LoadWarehouses(),
+                LoadPatientsAndSales(),
+                LoadActiveReturnShiftsAsync());
+            HasLoadedReturnFormData = true;
+        }
+        else
+        {
+            await LoadActiveReturnShiftsAsync();
+        }
+
         SetDefaultReturnBranchAndCounter();
         ResetForm();
         ShowModal = true;
@@ -2670,7 +2676,7 @@
         }
     }
 
-    private void OnLogFromDateFilterChanged(ChangeEventArgs e)
+    private async Task OnLogFromDateFilterChanged(ChangeEventArgs e)
     {
         if (DateTime.TryParse(e.Value?.ToString(), out var dt))
         {
@@ -2681,9 +2687,10 @@
             FilterLogFromDate = null;
         }
         CurrentPage = 1;
+        await LoadSalesReturnLogs();
     }
 
-    private void OnLogToDateFilterChanged(ChangeEventArgs e)
+    private async Task OnLogToDateFilterChanged(ChangeEventArgs e)
     {
         if (DateTime.TryParse(e.Value?.ToString(), out var dt))
         {
@@ -2694,6 +2701,7 @@
             FilterLogToDate = null;
         }
         CurrentPage = 1;
+        await LoadSalesReturnLogs();
     }
 
     private sealed class SalesReturnSummary
@@ -2748,27 +2756,16 @@
         }
     }
 
-    private void OpenReturnDetails(SalesReturnSummary summary)
+    private async Task OpenReturnDetails(SalesReturnSummary summary)
     {
+        await LoadItems();
         SelectedReturnDetails = summary;
         ShowReturnDetailsModal = true;
     }
 
     private List<SalesReturnSummary> DateFilteredReturnLogs
     {
-        get
-        {
-            var query = GroupedReturnLogs.AsEnumerable();
-            if (FilterLogFromDate.HasValue || FilterLogToDate.HasValue)
-            {
-                var fromDate = FilterLogFromDate?.Date;
-                var toDate = FilterLogToDate?.Date;
-                query = query.Where(summary => summary.Items.Any(item =>
-                    (!fromDate.HasValue || item.createddate.Date >= fromDate.Value) &&
-                    (!toDate.HasValue || item.createddate.Date <= toDate.Value)));
-            }
-            return query.ToList();
-        }
+        get => GroupedReturnLogs;
     }
 
     private decimal DateFilteredReturnAmount => DateFilteredReturnLogs.Sum(summary => summary.Amount);
@@ -2887,34 +2884,11 @@
             return log.customername;
         }
 
-        if (log.salescode > 0)
-        {
-            var sale = AllSalesList.FirstOrDefault(x => x.salescode == log.salescode);
-            if (sale != null)
-            {
-                if (!string.IsNullOrWhiteSpace(sale.patientname))
-                {
-                    return !string.IsNullOrWhiteSpace(sale.patientid)
-                        ? $"{sale.patientname} ({sale.patientid})"
-                        : sale.patientname;
-                }
-                if (!string.IsNullOrWhiteSpace(sale.customername))
-                {
-                    return sale.customername;
-                }
-            }
-        }
-
         if (log.customercode.HasValue && log.customercode.Value > 0)
         {
-            var c = CustomerList.FirstOrDefault(x => x.customercode == log.customercode.Value);
-            if (!string.IsNullOrWhiteSpace(c?.customername))
-            {
-                return c.customername;
-            }
-            return IsLoadingPatientNames ? "" : $"Customer #{log.customercode.Value}";
+            return $"Customer #{log.customercode.Value}";
         }
-        return IsLoadingPatientNames ? "" : "Counter Patient";
+        return "Counter Patient";
     }
 
     private string GetSalesType(sales_return_master log)
@@ -2922,15 +2896,6 @@
         if (!string.IsNullOrWhiteSpace(log.salestype))
         {
             return NormalizeSalesType(log.salestype);
-        }
-
-        if (log.salescode > 0)
-        {
-            var sale = AllSalesList.FirstOrDefault(x => x.salescode == log.salescode);
-            if (!string.IsNullOrWhiteSpace(sale?.salestype))
-            {
-                return NormalizeSalesType(sale.salestype);
-            }
         }
 
         var patientId = log.patientid?.Trim();
@@ -2958,22 +2923,8 @@
             return log.patientid.Trim();
         }
 
-        if (log.salescode > 0)
-        {
-            var sale = AllSalesList.FirstOrDefault(x => x.salescode == log.salescode);
-            if (!string.IsNullOrWhiteSpace(sale?.patientid))
-            {
-                return sale.patientid.Trim();
-            }
-        }
-
         if (log.customercode.HasValue && log.customercode.Value > 0)
         {
-            var patient = PatientList.FirstOrDefault(p => p.customercode == log.customercode.Value);
-            if (!string.IsNullOrWhiteSpace(patient?.patientid))
-            {
-                return patient.patientid.Trim();
-            }
             return $"UHID-{log.customercode.Value}";
         }
 
@@ -3008,40 +2959,34 @@
         try
         {
             var client = CreateClient();
-            var urls = new[]
+            var dateQuery = new List<string>();
+            if (FilterLogFromDate.HasValue)
             {
-                $"api/ItemMaster/getallsalesreturn?tenantcode={DefaultTenant}",
-                "api/ItemMaster/getallsalesreturn",
-                "ItemMaster/getallsalesreturn",
-                $"api/ItemMaster/getallsalesreturns?tenantcode={DefaultTenant}",
-                "api/ItemMaster/getallsalesreturns"
-            };
+                dateQuery.Add($"fromdate={FilterLogFromDate.Value:yyyy-MM-dd}");
+            }
+            if (FilterLogToDate.HasValue)
+            {
+                dateQuery.Add($"todate={FilterLogToDate.Value:yyyy-MM-dd}");
+            }
 
-            string? response = null;
+            var queryString = string.Join("&", dateQuery);
+            var url = "api/ItemMaster/getallsalesreturn";
+            if (queryString.Length > 0)
+            {
+                url += $"?{queryString}";
+            }
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-            foreach (var url in urls)
+            string? response = null;
+            try
             {
-                try
+                using var requestResponse = await client.GetAsync(url, timeout.Token);
+                if (requestResponse.IsSuccessStatusCode)
                 {
-                    using var requestResponse = await client.GetAsync(url, timeout.Token);
-                    if (!requestResponse.IsSuccessStatusCode)
-                    {
-                        continue;
-                    }
-
-                    var content = await requestResponse.Content.ReadAsStringAsync(timeout.Token);
-                    if (!string.IsNullOrWhiteSpace(content))
-                    {
-                        response = content;
-                        break;
-                    }
+                    response = await requestResponse.Content.ReadAsStringAsync(timeout.Token);
                 }
-                catch (OperationCanceledException) when (timeout.IsCancellationRequested)
-                {
-                }
-                catch (HttpRequestException)
-                {
-                }
+            }
+            catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+            {
             }
 
             if (!string.IsNullOrWhiteSpace(response))
@@ -3272,7 +3217,6 @@
 
     private async Task LoadPatientsAndSales()
     {
-        IsLoadingPatientNames = true;
         async Task<T> TryLoadAsync<T>(Func<Task<T>> load, string source)
         {
             try
@@ -3473,7 +3417,6 @@
         }
         finally
         {
-            IsLoadingPatientNames = false;
             await InvokeAsync(StateHasChanged);
         }
     }

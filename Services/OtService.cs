@@ -124,13 +124,19 @@ namespace Booking.Services
         // ═══════════════════════════════════════════════════════════════
         // 2. SURGERY REQUEST
         // ═══════════════════════════════════════════════════════════════
-        public async Task<List<OtSurgeryRequestListModel>> GetSurgeryRequestsAsync(string? status = null, decimal? custid = null)
+        public async Task<List<OtSurgeryRequestListModel>> GetSurgeryRequestsAsync(
+            string? status = null,
+            decimal? custid = null,
+            DateTime? fromDate = null,
+            DateTime? toDate = null)
         {
             try
             {
                 var queryParams = new List<string>();
                 if (!string.IsNullOrWhiteSpace(status)) queryParams.Add($"status={Uri.EscapeDataString(status)}");
                 if (custid.HasValue && custid.Value > 0) queryParams.Add($"custid={custid.Value}");
+                if (fromDate.HasValue) queryParams.Add($"fromdate={fromDate.Value:yyyy-MM-dd}");
+                if (toDate.HasValue) queryParams.Add($"todate={toDate.Value:yyyy-MM-dd}");
 
                 var url = "api/OT/surgery-request/list";
                 if (queryParams.Count > 0) url += "?" + string.Join("&", queryParams);

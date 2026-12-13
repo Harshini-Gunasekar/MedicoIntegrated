@@ -512,6 +512,8 @@
     // Data lists
     private List<OpUnbilledRow> allUnbilledList = new();
     private List<OpUnbilledRow> filteredList = new();
+    private List<UnbilledChargeSummary> cachedUnbilledCharges = new();
+    private HashSet<string> billedOpNos = new(StringComparer.OrdinalIgnoreCase);
     private HashSet<string> selectedOpIds = new();
 
     // Modal
@@ -1028,7 +1030,8 @@
         try
         {
             // 1. Fetch OP Registrations
-            var opTask = BookingService.GetAllOpRegistrationsAsync();
+            var (opFromDate, opToDate) = GetSelectedRegistrationDateRange();
+            var opTask = BookingService.GetAllOpRegistrationsAsync(opFromDate, opToDate);
 
             // 2. Fetch all unbilled charges
             var unbilledChargesTask = HmsBillingService.GetAllUnbilledChargesAsync();
@@ -1042,88 +1045,19 @@
             await Task.WhenAll(opTask, unbilledChargesTask, billsTask, openCountersTask);
 
             var rawOps = (await opTask) ?? new();
-            var allUnbilledCharges = (await unbilledChargesTask) ?? new();
+            cachedUnbilledCharges = (await unbilledChargesTask) ?? new();
             var billsResponse = await billsTask;
             var bills = billsResponse?.data ?? new();
             openCountersList = (await openCountersTask) ?? new();
 
             // Index bills by opvisitid, op_id, and custid
-            var billedOpNos = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            billedOpNos.Clear();
             foreach (var b in bills)
             {
                 if (!string.IsNullOrWhiteSpace(b.opvisitid)) billedOpNos.Add(b.opvisitid.Trim());
             }
 
-            // Index unbilled charges by opvisitid and op_id
-            var unbilledByOp = new Dictionary<string, List<UnbilledChargeSummary>>(StringComparer.OrdinalIgnoreCase);
-            foreach (var charge in allUnbilledCharges)
-            {
-                if (charge.billedstatus == true) continue;
-                if (!string.IsNullOrWhiteSpace(charge.opvisitid))
-                {
-                    var k = charge.opvisitid.Trim();
-                    if (!unbilledByOp.ContainsKey(k)) unbilledByOp[k] = new();
-                    unbilledByOp[k].Add(charge);
-                }
-            }
-
-            var rowList = new List<OpUnbilledRow>();
-
-            foreach (var op in rawOps)
-            {
-                if (op.isdeleted) continue;
-
-                var opIdStr = op.op_id.ToString();
-                var opNoStr = (op.op_no ?? "").Trim();
-
-                // Check billed status
-                bool isBilledFromDb = string.Equals(op.billed_status, "BILLED", StringComparison.OrdinalIgnoreCase);
-                bool hasBillGenerated = (!string.IsNullOrEmpty(opNoStr) && billedOpNos.Contains(opNoStr))
-                                     || billedOpNos.Contains(opIdStr);
-
-                // Collect unbilled charges for this OP
-                var charges = new List<UnbilledChargeSummary>();
-                if (!string.IsNullOrEmpty(opIdStr) && unbilledByOp.TryGetValue(opIdStr, out var c1))
-                {
-                    charges.AddRange(c1);
-                }
-                if (!string.IsNullOrEmpty(opNoStr) && unbilledByOp.TryGetValue(opNoStr, out var c2))
-                {
-                    foreach (var c in c2)
-                    {
-                        if (!charges.Any(x => string.Equals(x.unbilledid, c.unbilledid, StringComparison.OrdinalIgnoreCase)))
-                            charges.Add(c);
-                    }
-                }
-
-                // If already billed and no outstanding unbilled charges, skip
-                if ((isBilledFromDb || hasBillGenerated) && !charges.Any())
-                {
-                    continue;
-                }
-
-                decimal chargesTotal = charges.Sum(c => (decimal)(c.amount ?? 0));
-
-                rowList.Add(new OpUnbilledRow
-                {
-                    op_id = op.op_id,
-                    op_no = !string.IsNullOrWhiteSpace(op.op_no) ? op.op_no : $"OP-{op.custid}",
-                    custid = op.custid,
-                    patient_name = !string.IsNullOrWhiteSpace(op.patient_name) ? op.patient_name : "Unknown Patient",
-                    mobile = op.mobile ?? "",
-                    doctor_name = op.doctor_name ?? "",
-                    dcode = op.dcode,
-                    token_no = op.token_no ?? "",
-                    visit_type = op.visit_type ?? "NEWVISIT",
-                    visit_date = op.visit_date,
-                    created_at = op.created_at,
-                    unbilled_charges_count = charges.Count,
-                    unbilled_charges_total = chargesTotal,
-                    charges = charges
-                });
-            }
-
-            allUnbilledList = rowList.OrderByDescending(x => x.created_at).ToList();
+            BuildUnbilledRows(rawOps);
             ApplyFilters();
         }
         catch (Exception ex)
@@ -1138,38 +1072,81 @@
         }
     }
 
+    private void BuildUnbilledRows(IEnumerable<OPRegistrationModel.OpRegistrationModel> rawOps)
+    {
+        var unbilledByOp = new Dictionary<string, List<UnbilledChargeSummary>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var charge in cachedUnbilledCharges)
+        {
+            if (charge.billedstatus == true) continue;
+            if (!string.IsNullOrWhiteSpace(charge.opvisitid))
+            {
+                var key = charge.opvisitid.Trim();
+                if (!unbilledByOp.ContainsKey(key)) unbilledByOp[key] = new();
+                unbilledByOp[key].Add(charge);
+            }
+        }
+
+        var rowList = new List<OpUnbilledRow>();
+        foreach (var op in rawOps)
+        {
+            if (op.isdeleted) continue;
+
+            var opIdStr = op.op_id.ToString();
+            var opNoStr = (op.op_no ?? "").Trim();
+            bool isBilledFromDb = string.Equals(op.billed_status, "BILLED", StringComparison.OrdinalIgnoreCase);
+            bool hasBillGenerated = (!string.IsNullOrEmpty(opNoStr) && billedOpNos.Contains(opNoStr))
+                                 || billedOpNos.Contains(opIdStr);
+
+            var charges = new List<UnbilledChargeSummary>();
+            if (!string.IsNullOrEmpty(opIdStr) && unbilledByOp.TryGetValue(opIdStr, out var byOpId))
+            {
+                charges.AddRange(byOpId);
+            }
+            if (!string.IsNullOrEmpty(opNoStr) && unbilledByOp.TryGetValue(opNoStr, out var byOpNo))
+            {
+                foreach (var charge in byOpNo)
+                {
+                    if (!charges.Any(x => string.Equals(x.unbilledid, charge.unbilledid, StringComparison.OrdinalIgnoreCase)))
+                        charges.Add(charge);
+                }
+            }
+
+            if ((isBilledFromDb || hasBillGenerated) && !charges.Any())
+                continue;
+
+            rowList.Add(new OpUnbilledRow
+            {
+                op_id = op.op_id,
+                op_no = !string.IsNullOrWhiteSpace(op.op_no) ? op.op_no : $"OP-{op.custid}",
+                custid = op.custid,
+                patient_name = !string.IsNullOrWhiteSpace(op.patient_name) ? op.patient_name : "Unknown Patient",
+                mobile = op.mobile ?? "",
+                doctor_name = op.doctor_name ?? "",
+                dcode = op.dcode,
+                token_no = op.token_no ?? "",
+                visit_type = op.visit_type ?? "NEWVISIT",
+                visit_date = op.visit_date,
+                created_at = op.created_at,
+                unbilled_charges_count = charges.Count,
+                unbilled_charges_total = charges.Sum(c => (decimal)(c.amount ?? 0)),
+                charges = charges
+            });
+        }
+
+        allUnbilledList = rowList.OrderByDescending(x => x.created_at).ToList();
+    }
+
     private void ApplyFilters()
     {
         var result = allUnbilledList.AsEnumerable();
 
-        // 1. Date Filter
-        if (dateFilterMode == "TODAY")
-        {
-            var today = DateTime.UtcNow.ToIndianTime().Date;
-            result = result.Where(x => x.visit_date.ToDateTime(TimeOnly.MinValue).Date == today);
-        }
-        else if (dateFilterMode == "YESTERDAY")
-        {
-            var yest = DateTime.UtcNow.ToIndianTime().Date.AddDays(-1);
-            result = result.Where(x => x.visit_date.ToDateTime(TimeOnly.MinValue).Date == yest);
-        }
-        else if (dateFilterMode == "CUSTOM")
-        {
-            var f = fromDate.Date;
-            var t = toDate.Date;
-            result = result.Where(x => {
-                var d = x.visit_date.ToDateTime(TimeOnly.MinValue).Date;
-                return d >= f && d <= t;
-            });
-        }
-
-        // 2. Doctor Filter
+        // 1. Doctor Filter
         if (selectedDoctorCode > 0)
         {
             result = result.Where(x => x.dcode == selectedDoctorCode);
         }
 
-        // 3. Search Query
+        // 2. Search Query
         if (!string.IsNullOrWhiteSpace(searchQuery))
         {
             var q = searchQuery.Trim().ToLowerInvariant();
@@ -1185,6 +1162,42 @@
         filteredList = result.ToList();
     }
 
+    private (DateTime? FromDate, DateTime? ToDate) GetSelectedRegistrationDateRange()
+    {
+        var today = DateTime.UtcNow.ToIndianTime().Date;
+        return dateFilterMode switch
+        {
+            "TODAY" => (today, today),
+            "YESTERDAY" => (today.AddDays(-1), today.AddDays(-1)),
+            "CUSTOM" => (fromDate.Date, toDate.Date),
+            _ => (null, null)
+        };
+    }
+
+    private async Task ReloadOpRegistrationsForDateFilterAsync()
+    {
+        loading = true;
+        StateHasChanged();
+
+        try
+        {
+            var (opFromDate, opToDate) = GetSelectedRegistrationDateRange();
+            var rawOps = await BookingService.GetAllOpRegistrationsAsync(opFromDate, opToDate);
+            BuildUnbilledRows(rawOps);
+            ApplyFilters();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[AutoBillOp] Error loading OP registrations for date filter: {ex.Message}");
+            ToastService.ShowError($"Failed to load unbilled OP list: {ex.Message}");
+        }
+        finally
+        {
+            loading = false;
+            StateHasChanged();
+        }
+    }
+
     private void OnSearchInput(ChangeEventArgs e)
     {
         searchQuery = e.Value?.ToString() ?? string.Empty;
@@ -1197,7 +1210,7 @@
         ApplyFilters();
     }
 
-    private void SetDateFilter(string mode)
+    private async Task SetDateFilter(string mode)
     {
         dateFilterMode = mode;
         if (mode == "TODAY")
@@ -1210,24 +1223,24 @@
             fromDate = DateTime.UtcNow.ToIndianTime().Date.AddDays(-1);
             toDate = DateTime.UtcNow.ToIndianTime().Date.AddDays(-1);
         }
-        ApplyFilters();
+        await ReloadOpRegistrationsForDateFilterAsync();
     }
 
-    private void OnFromDateChanged(ChangeEventArgs e)
+    private async Task OnFromDateChanged(ChangeEventArgs e)
     {
         if (DateTime.TryParse(e.Value?.ToString(), out var parsed))
         {
             fromDate = parsed;
-            ApplyFilters();
+            await ReloadOpRegistrationsForDateFilterAsync();
         }
     }
 
-    private void OnToDateChanged(ChangeEventArgs e)
+    private async Task OnToDateChanged(ChangeEventArgs e)
     {
         if (DateTime.TryParse(e.Value?.ToString(), out var parsed))
         {
             toDate = parsed;
-            ApplyFilters();
+            await ReloadOpRegistrationsForDateFilterAsync();
         }
     }
 
