@@ -739,7 +739,7 @@
                     <div style="display: flex; gap: 0.5rem; align-items: flex-start;">
                         <div class="autocomplete-search-wrapper" style="flex: 1;">
                             <input type="text" class="billing-input" placeholder="Type test name or short code (e.g. CBC)..."
-                                   @bind="testSearchQuery" @bind:event="oninput" @onkeyup="OnTestSearchKeyUp" @onkeydown="OnTestSearchKeyDown" />
+                                   @ref="testSearchInput" @bind="testSearchQuery" @bind:event="oninput" @onkeyup="OnTestSearchKeyUp" @onkeydown="OnTestSearchKeyDown" />
                         @if (showTestDropdown && filteredTestMasters.Count > 0)
                         {
                             <div class="autocomplete-dropdown">
@@ -4241,14 +4241,17 @@
     private async Task LoadCustomersCacheAsync(bool forceReload = false)
     {
         if (isCustomersCacheLoaded && !forceReload) return;
-        if (_customersCacheLoadTask != null && !forceReload)
+        if (_customersCacheLoadTask == null || forceReload)
         {
-            await _customersCacheLoadTask;
-            return;
+            _customersCacheLoadTask = LoadCustomersCacheCoreAsync();
         }
 
-        _customersCacheLoadTask = LoadCustomersCacheCoreAsync();
-        await _customersCacheLoadTask;
+        var loadTask = _customersCacheLoadTask;
+        await loadTask;
+        if (!isCustomersCacheLoaded && ReferenceEquals(_customersCacheLoadTask, loadTask))
+        {
+            _customersCacheLoadTask = null;
+        }
     }
 
     private async Task LoadCustomersCacheCoreAsync()
@@ -4320,39 +4323,68 @@
 
         try
         {
+            var lowerQuery = term.Trim();
+            var mobileSearchDigits = GetMobileSearchDigits(lowerQuery);
+            var searchQuery = mobileSearchDigits ?? lowerQuery;
+
+            if (token.IsCancellationRequested || term != patientSearchQuery) return;
+
+            if (mobileSearchDigits != null)
+            {
+                try
+                {
+                    using var client = CreateClient();
+                    using var response = await client.GetAsync(
+                        $"api/Customer/search?key={Uri.EscapeDataString(mobileSearchDigits)}",
+                        token);
+                    if (response.IsSuccessStatusCode)
+                    {
+                        var customers = await response.Content.ReadFromJsonAsync<List<CustomerModel>>(cancellationToken: token) ?? new();
+                        if (customers.Count > 0)
+                        {
+                            searchedPatients = customers
+                                .Take(10)
+                                .Select(MapCustomerToBillingSearchResult)
+                                .ToList();
+                            showPatientDropdown = true;
+                            activePatientIndex = -1;
+                            return;
+                        }
+                    }
+                    else
+                    {
+                        Console.Error.WriteLine($"Patient mobile search failed with status {response.StatusCode}; using customer cache.");
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (HttpRequestException ex)
+                {
+                    Console.Error.WriteLine($"Patient mobile search request failed; using customer cache: {ex.Message}");
+                }
+                catch (System.Text.Json.JsonException ex)
+                {
+                    Console.Error.WriteLine($"Patient mobile search response was invalid; using customer cache: {ex.Message}");
+                }
+            }
+
             await LoadCustomersCacheAsync();
 
             if (token.IsCancellationRequested || term != patientSearchQuery) return;
 
             if (isCustomersCacheLoaded)
             {
-                var lowerQuery = term.Trim();
                 searchedPatients = allCustomersCache
                     .Where(p =>
-                        (p.name != null && p.name.Contains(lowerQuery, StringComparison.OrdinalIgnoreCase)) ||
-                        (p.namewithinitials != null && p.namewithinitials.Contains(lowerQuery, StringComparison.OrdinalIgnoreCase)) ||
-                        (p.mobile != null && p.mobile.Contains(lowerQuery, StringComparison.OrdinalIgnoreCase)) ||
-                        p.custid.ToString().Contains(lowerQuery, StringComparison.OrdinalIgnoreCase) ||
-                        (p.custcode != null && p.custcode.Contains(lowerQuery, StringComparison.OrdinalIgnoreCase)))
+                        (p.name != null && p.name.Contains(searchQuery, StringComparison.OrdinalIgnoreCase)) ||
+                        (p.namewithinitials != null && p.namewithinitials.Contains(searchQuery, StringComparison.OrdinalIgnoreCase)) ||
+                        (p.mobile != null && p.mobile.Contains(searchQuery, StringComparison.OrdinalIgnoreCase)) ||
+                        p.custid.ToString().Contains(searchQuery, StringComparison.OrdinalIgnoreCase) ||
+                        (p.custcode != null && p.custcode.Contains(searchQuery, StringComparison.OrdinalIgnoreCase)))
                     .Take(10)
-                    .Select(p => new Booking.Models.CustomerWithOpModel
-                    {
-                        custid = p.custid,
-                        custcode = p.custcode,
-                        name = p.name,
-                        namewithinitials = p.namewithinitials,
-                        mobile = p.mobile,
-                        gender = p.gender,
-                        nametitile = p.nametitile,
-                        ageyears = p.ageyears,
-                        agemonths = p.agemonths,
-                        agedays = p.agedays,
-                        dateofbirth = p.dateofbirth,
-                        ftcode = p.ftcode,
-                        area = p.area,
-                        city = p.city,
-                        tenant_code = p.tenant_code
-                    })
+                    .Select(MapCustomerToBillingSearchResult)
                     .ToList();
                 showPatientDropdown = searchedPatients.Count > 0;
                 activePatientIndex = -1;
@@ -4382,6 +4414,39 @@
                 StateHasChanged();
             }
         }
+    }
+
+    private static string? GetMobileSearchDigits(string search)
+    {
+        if (search.Any(c => !char.IsDigit(c) && !char.IsWhiteSpace(c) && c != '+' && c != '-' && c != '(' && c != ')'))
+        {
+            return null;
+        }
+
+        var digits = new string(search.Where(char.IsDigit).ToArray());
+        return digits.Length >= 4 ? digits : null;
+    }
+
+    private static Booking.Models.CustomerWithOpModel MapCustomerToBillingSearchResult(CustomerModel customer)
+    {
+        return new Booking.Models.CustomerWithOpModel
+        {
+            custid = customer.custid,
+            custcode = customer.custcode,
+            name = customer.name,
+            namewithinitials = customer.namewithinitials,
+            mobile = customer.mobile,
+            gender = customer.gender,
+            nametitile = customer.nametitile,
+            ageyears = customer.ageyears,
+            agemonths = customer.agemonths,
+            agedays = customer.agedays,
+            dateofbirth = customer.dateofbirth,
+            ftcode = customer.ftcode,
+            area = customer.area,
+            city = customer.city,
+            tenant_code = customer.tenant_code
+        };
     }
 
     private void OnPatientSearchKeyDown(KeyboardEventArgs e)
@@ -4571,6 +4636,7 @@
     }
 
     private int activeTestIndex = -1;
+    private ElementReference testSearchInput;
 
     private void OnTestSearchKeyUp(KeyboardEventArgs e)
     {
@@ -4600,7 +4666,7 @@
         activeTestIndex = -1;
     }
 
-    private void OnTestSearchKeyDown(KeyboardEventArgs e)
+    private async Task OnTestSearchKeyDown(KeyboardEventArgs e)
     {
         if (!showTestDropdown || filteredTestMasters.Count == 0) return;
 
@@ -4630,7 +4696,7 @@
         {
             if (activeTestIndex >= 0 && activeTestIndex < filteredTestMasters.Count)
             {
-                SelectTestMaster(filteredTestMasters[activeTestIndex]);
+                await SelectTestMaster(filteredTestMasters[activeTestIndex]);
                 activeTestIndex = -1;
             }
         }
@@ -4641,7 +4707,7 @@
         }
     }
 
-    private void SelectTestMaster(test_master tm)
+    private async Task SelectTestMaster(test_master tm)
     {
         // Prevent duplicate entries
         var exists = billModel.items.Any(i => i.tcode == (decimal)tm.tcode);
@@ -4650,6 +4716,7 @@
             ToastService.ShowError($"{tm.name} is already added to the billing table.");
             testSearchQuery = string.Empty;
             showTestDropdown = false;
+            await testSearchInput.FocusAsync();
             return;
         }
 
@@ -4674,6 +4741,7 @@
         showTestDropdown = false;
 
         RecalculateTotals();
+        await testSearchInput.FocusAsync();
     }
 
     // Legacy method kept for case-sheet auto-population fallback
@@ -5042,6 +5110,13 @@
             return;
         }
         if (savingInProgress) return;
+        if ((billModel.ourdiscount > 0 || billModel.ourdispercentage > 0) &&
+            string.IsNullOrWhiteSpace(billModel.referral_concession_reason))
+        {
+            ToastService.ShowWarning("Referral concession reason is compulsory.");
+            return;
+        }
+
         savingInProgress = true;
         StateHasChanged();
 
@@ -5702,7 +5777,6 @@
         testSearchQuery = string.Empty;
         areaSearchQuery = string.Empty;
         selectedPatientBadgeVisible = false;
-        isCustomersCacheLoaded = false;
         selectedOpNo = "-";
         selectedIpNo = "-";
         
