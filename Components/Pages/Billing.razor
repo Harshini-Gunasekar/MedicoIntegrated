@@ -789,6 +789,7 @@
                                 <th class="col-details-charge">Test Details</th>
                                 <th class="col-qty-charge">Qty</th>
                                 <th class="col-base-charge">Base Amount</th>
+                                <th class="col-discountper-charge">Dis %</th>
                                 <th class="col-discount-charge">Discount (₹)</th>
                                 <th class="col-total-charge">Total Amt</th>
                                 <th class="col-action-charge">Action</th>
@@ -798,7 +799,7 @@
                             @if (billModel.items.Count == 0)
                             {
                                 <tr>
-                                    <td colspan="7" style="text-align:center; padding: 3rem; color: #94a3b8;">
+                                    <td colspan="8" style="text-align:center; padding: 3rem; color: #94a3b8;">
                                         No tests selected. Search and select a test above to add.
                                     </td>
                                 </tr>
@@ -815,6 +816,9 @@
                                         </td>
                                         <td class="col-base-charge">
                                             <input type="text" inputmode="decimal" class="charge-input" @bind="row.unit_rate" @bind:event="oninput" @bind:after="() => CalculateRow(row)" disabled="@(!canEditBill)" />
+                                        </td>
+                                        <td class="col-discountper-charge">
+                                            <input type="text" inputmode="decimal" class="charge-input" @bind="row.discountper" @bind:event="oninput" @bind:after="() => OnItemDiscountPercentageChanged(row)" disabled="@(!canEditConcession)" />
                                         </td>
                                         <td class="col-discount-charge">
                                             <input type="text" inputmode="decimal" class="charge-input" @bind="row.discount" @bind:event="oninput" @bind:after="() => CalculateRow(row)" disabled="@(!canEditConcession)" />
@@ -1126,6 +1130,8 @@
                             ShowNewBillButton="true"
                             SelectOnPatientNameClick="true"
                             ShowActions="false"
+                            ShowMoveToCash="@CanMoveToCashFromTodayList"
+                            OnMoveToCash="MoveToCashFromTodayListAsync"
                             BillingOnly="true"
                             OnNewBill="StartNewBill" />
 }
@@ -2031,6 +2037,134 @@
         StateHasChanged();
 
         await demographicsUpdateTask;
+    }
+
+    private bool CanMoveToCashFromTodayList
+    {
+        get
+        {
+            if (Booking.Helpers.UserPermissionHelper.IsAdmin(null, TenantState))
+            {
+                return true;
+            }
+
+            if (RoleService.IsPermissionsLoaded)
+            {
+                return RoleService.HasRoleId(1040) ||
+                       RoleService.HasAction("Billing Portal", "Auto Bill OP", "Create");
+            }
+
+            var rights = Booking.Helpers.UserPermissionHelper.GetRights(
+                null,
+                TenantState,
+                TenantState?.UserRightsList?.ToList(),
+                "Auto Bill OP",
+                "AutoBill OP",
+                "Auto Bill",
+                "AutoBillOpRequest");
+            return rights.Add;
+        }
+    }
+
+    private async Task<bool> MoveToCashFromTodayListAsync(UnpaidUnbilledPatients.UnpaidUnbilledPatientItem item)
+    {
+        if (!CanMoveToCashFromTodayList)
+        {
+            ToastService.ShowWarning("You do not have permission to move patients to cash.");
+            return false;
+        }
+
+        if (item.IsIpAdmission || item.OpId == Guid.Empty || !item.IsUnbilled)
+        {
+            ToastService.ShowWarning("Only unbilled OP visits can be moved to cash.");
+            return false;
+        }
+
+        try
+        {
+            var openCounters = await HmsBillingService.GetOpenCountersAsync(
+                returnAllUnclosed: true,
+                tenantCode: TenantState?.TenantCode);
+            var activeShifts = openCounters?
+                .Where(shift => shift.todate == null && shift.cntcode.HasValue && shift.cntcode.Value > 0)
+                .ToList() ?? new List<CounterTimingDto>();
+            var (branchCode, counterCode, activeShift) =
+                await ResolveOpenShiftBranchAndCounterAsync(activeShifts);
+
+            if (activeShift == null || counterCode <= 0)
+            {
+                ToastService.ShowWarning("No open cash counter shift is available. Please open a shift first.");
+                return false;
+            }
+
+            var request = new Booking.Models.AutoBillOpRequest
+            {
+                op_id = item.OpId.ToString(),
+                enteredbhcode = branchCode > 0 ? branchCode : null,
+                cntcode = counterCode,
+                usercode = activeUserCode > 0
+                    ? activeUserCode
+                    : TenantState.UserCode > 0 ? TenantState.UserCode : 10
+            };
+
+            var result = await HmsBillingService.AutoBillOpAsync(
+                request,
+                TenantState?.TenantCode,
+                TenantState?.AuthToken);
+            var success = result.Success;
+            var message = result.Message;
+            var rawResponse = result.RawResponse;
+
+            if (!success &&
+                (message.Contains("shift session is not open", StringComparison.OrdinalIgnoreCase) ||
+                 rawResponse.Contains("shift session is not open", StringComparison.OrdinalIgnoreCase)))
+            {
+                if (request.enteredbhcode.HasValue)
+                {
+                    request.enteredbhcode = null;
+                    result = await HmsBillingService.AutoBillOpAsync(
+                        request,
+                        TenantState?.TenantCode,
+                        TenantState?.AuthToken);
+                    success = result.Success;
+                    message = result.Message;
+                    rawResponse = result.RawResponse;
+                }
+
+                if (!success &&
+                    activeShift.bhcode.HasValue &&
+                    activeShift.bhcode.Value > 0 &&
+                    request.enteredbhcode != activeShift.bhcode)
+                {
+                    request.enteredbhcode = activeShift.bhcode;
+                    result = await HmsBillingService.AutoBillOpAsync(
+                        request,
+                        TenantState?.TenantCode,
+                        TenantState?.AuthToken);
+                    success = result.Success;
+                    message = result.Message;
+                }
+            }
+
+            if (!success)
+            {
+                ToastService.ShowError(string.IsNullOrWhiteSpace(message)
+                    ? "Unable to move this visit to cash."
+                    : message);
+                return false;
+            }
+
+            ToastService.ShowSuccess(string.IsNullOrWhiteSpace(message)
+                ? "Patient moved to cash successfully."
+                : message);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[Billing] Error moving OP visit to cash: {ex.Message}");
+            ToastService.ShowError($"Unable to move this visit to cash: {ex.Message}");
+            return false;
+        }
     }
 
     private void OpenNewPatientModal()
@@ -3390,6 +3524,7 @@
                             qty = (decimal)(i.qty ?? 1),
                             amount = (decimal)(i.amount ?? 0),
                             discount = (decimal)(i.discount ?? 0),
+                            discountper = (decimal)(i.discount_per ?? 0),
                             charge_type = i.charge_type ?? "INVESTIGATION",
                             requestdetailsid = i.requestdetailsid,
                             item_ref_id = i.item_ref_id
@@ -3453,128 +3588,7 @@
                 }
             }
 
-            // 1. Try to load an existing bill by OpId
-            if (opId != Guid.Empty)
-            {
-                var existingBill = await HmsBillingService.GetBillAsync(opId);
-                if (existingBill != null)
-                {
-                    bool isOpIdMatch = !string.IsNullOrEmpty(existingBill.op_id) && (
-                        string.Equals(existingBill.op_id, opIdStr, StringComparison.OrdinalIgnoreCase) ||
-                        (reg != null && string.Equals(existingBill.op_id, reg.op_id.ToString(), StringComparison.OrdinalIgnoreCase))
-                    );
-                    bool isCustIdMatch = reg != null && existingBill.custid == reg.custid;
-
-                    if (isOpIdMatch || isCustIdMatch)
-                    {
-                        var hasSelectedPatientDemographics = existingBill.custid > 0 &&
-                            HasCurrentPatientDemographics(existingBill.custid);
-                        var selectedGender = hasSelectedPatientDemographics ? billModel.gender : null;
-                        var selectedDob = hasSelectedPatientDemographics ? billModel.dateofbirth : null;
-                        var selectedAgeYears = hasSelectedPatientDemographics ? billModel.ageyears : null;
-                        var patientMaster = !Embedded && existingBill.custid > 0 && !hasSelectedPatientDemographics
-                            ? await FetchCustomerByIdAsync(existingBill.custid)
-                            : null;
-
-                        billModel = existingBill;
-                        if (hasSelectedPatientDemographics)
-                        {
-                            billModel.gender = selectedGender;
-                            billModel.dateofbirth = selectedDob;
-                            billModel.ageyears = selectedAgeYears;
-                        }
-                        else if (patientMaster != null)
-                        {
-                            ApplyCustomerDemographics(patientMaster);
-                        }
-                        ResolveBillPaymodes(null);
-                        var initialPatient = Embedded && InitialPatient?.custid == billModel.custid
-                            ? InitialPatient
-                            : null;
-                        var customerDetails = billModel.custid > 0
-                            ? allCustomersCache?.FirstOrDefault(c => c.custid == billModel.custid)
-                            : null;
-                        var patientDetails = customerDetails ?? patientMaster ?? initialPatient;
-                        if (string.IsNullOrWhiteSpace(billModel.patient_name) || billModel.patient_name.StartsWith("Patient ID", StringComparison.OrdinalIgnoreCase))
-                        {
-                            var resolved = patientDetails == null
-                                ? InitialIpAdmission?.patient_name
-                                : (string.IsNullOrEmpty(patientDetails.namewithinitials) ? patientDetails.name : patientDetails.namewithinitials);
-                            if (!string.IsNullOrWhiteSpace(resolved)) billModel.patient_name = resolved;
-                        }
-                        if (string.IsNullOrWhiteSpace(billModel.gender)) billModel.gender = patientMaster?.gender;
-                        if (string.IsNullOrWhiteSpace(billModel.ageyears) && patientMaster != null)
-                        {
-                            billModel.ageyears = GetCustomerAgeYears(patientMaster);
-                        }
-                        if (string.IsNullOrWhiteSpace(billModel.dateofbirth) && patientMaster?.dateofbirth.HasValue == true)
-                        {
-                            billModel.dateofbirth = patientMaster.dateofbirth.Value.ToString("yyyy-MM-dd");
-                        }
-
-                        var regMatch = allRegistrations.FirstOrDefault(r => r.op_id == opId || r.booking_id == opId);
-                        selectedOpNo = regMatch?.op_no ?? billModel.op_id;
-
-                        selectedIpNo = "-";
-                        if (billModel.ip_id != null)
-                        {
-                            var activeIp = activeAdmissions.FirstOrDefault(a => a.ip_id == billModel.ip_id.Value);
-                            if (activeIp != null)
-                            {
-                                selectedIpNo = activeIp.ip_no;
-                            }
-                            else
-                            {
-                                var ipReg = await IpRegistrationService.GetIpRegistrationByIdAsync(billModel.ip_id.Value);
-                                if (ipReg != null)
-                                {
-                                    selectedIpNo = ipReg.ip_no;
-                                }
-                            }
-                        }
-                        
-                        SetPatientPrefix(billModel.patient_name, patientDetails?.nametitile ?? InitialPatient?.nametitile, billModel.gender);
-
-                        if (!string.IsNullOrEmpty(billModel.dateofbirth) && DateOnly.TryParse(billModel.dateofbirth, out var parsedDob))
-                        {
-                            dobSelected = parsedDob;
-                        }
-
-                        patientSearchQuery = string.IsNullOrWhiteSpace(billModel.patient_name) 
-                            ? $"CUST-{billModel.custid}" 
-                            : $"{billModel.patient_name} (CUST-{billModel.custid})";
-                        selectedPatientBadgeVisible = true;
-                        showPatientDropdown = false;
-
-                        totalBaseAmount = 0;
-                        foreach (var item in billModel.items)
-                        {
-                            totalBaseAmount += item.amount;
-                        }
-
-                        if (billModel.ourdispercentage == 0 && billModel.ourdiscount > 0 && totalBaseAmount > 0)
-                        {
-                            billModel.ourdispercentage = Math.Round((billModel.ourdiscount / totalBaseAmount) * 100m, 2);
-                        }
-                        else if (billModel.ourdispercentage == 0 && billModel.specialdiscount > 0 && totalBaseAmount > 0)
-                        {
-                            billModel.ourdispercentage = Math.Round((billModel.specialdiscount / totalBaseAmount) * 100m, 2);
-                            billModel.ourdiscount = billModel.specialdiscount;
-                        }
-
-                        RecalculateTotals();
-                        ToastService.ShowSuccess("Loaded existing bill.");
-                        if (billModel.custid > 0)
-                        {
-                            await CheckPatientAdvanceAsync((decimal)billModel.custid);
-                        }
-                        await LoadUnbilledChargesAsync();
-                        return;
-                    }
-                }
-            }
-
-            // 2. If no matching bill exists yet, pull the patient OP registration details to prefill the invoice
+            // If no matching bill exists yet, pull the patient OP registration details to prefill the invoice
             if (reg != null)
             {
                 string patientName = !string.IsNullOrWhiteSpace(reg.patient_name) ? reg.patient_name : "";
@@ -3877,6 +3891,7 @@
             unit_rate = rate,
             qty = qty,
             discount = 0,
+            discountper = 0,
             gst_per = 0,
             amount = amt,
             requestdetailsid = uc.unbilledid // Link to original unbilled charge
@@ -3913,6 +3928,7 @@
                     unit_rate = rate,
                     qty = qty,
                     discount = 0,
+                    discountper = 0,
                     gst_per = 0,
                     amount = amt,
                     requestdetailsid = uc.unbilledid
@@ -4731,6 +4747,7 @@
             unit_rate   = unitRate,
             qty         = 1,
             discount    = 0,
+            discountper = 0,
             gst_per     = tm.tax_rate.HasValue ? (decimal)tm.tax_rate.Value : 0m,
             ttid        = tm.ttid,
             amount      = unitRate
@@ -4760,6 +4777,7 @@
             unit_rate   = item.salesrate,
             qty         = 1,
             discount    = 0,
+            discountper = 0,
             gst_per     = item.gstpercentage,
             amount      = item.salesrate
         };
@@ -4887,23 +4905,40 @@
     private void CalculateRowPreserveDiscount(HmsBillItemModel row)
     {
         if (row.qty <= 0) row.qty = 1;
+        var baseAmount = row.unit_rate * row.qty;
         if (row.discount < 0) row.discount = 0;
+        if (row.discount > baseAmount) row.discount = baseAmount;
 
-        row.amount = Math.Round((row.unit_rate * row.qty) - row.discount, 2);
-        if (row.amount < 0) row.amount = 0;
+        row.discountper = baseAmount > 0 ? Math.Round((row.discount / baseAmount) * 100m, 2) : 0;
+        row.amount = Math.Round(baseAmount - row.discount, 2);
 
         RecalculateTotals(preserveDiscountAmounts: true);
     }
 
-    private void CalculateRow(HmsBillItemModel row)
+    private void CalculateRow(HmsBillItemModel row, bool preserveDiscountPercentage = false)
     {
         if (row.qty <= 0) row.qty = 1;
+        var baseAmount = row.unit_rate * row.qty;
         if (row.discount < 0) row.discount = 0;
-        
-        row.amount = Math.Round((row.unit_rate * row.qty) - row.discount, 2);
-        if (row.amount < 0) row.amount = 0;
+        if (row.discount > baseAmount) row.discount = baseAmount;
+
+        if (!preserveDiscountPercentage)
+        {
+            row.discountper = baseAmount > 0 ? Math.Round((row.discount / baseAmount) * 100m, 2) : 0;
+        }
+        row.amount = Math.Round(baseAmount - row.discount, 2);
 
         RecalculateTotals();
+    }
+
+    private void OnItemDiscountPercentageChanged(HmsBillItemModel row)
+    {
+        if (row.discountper < 0) row.discountper = 0;
+        if (row.discountper > 100) row.discountper = 100;
+
+        var baseAmount = row.unit_rate * row.qty;
+        row.discount = Math.Round((baseAmount * row.discountper) / 100m, 2);
+        CalculateRow(row, preserveDiscountPercentage: true);
     }
 
     private void OnGeneralConcessionPerChanged()

@@ -597,7 +597,14 @@
             </div>
 
             <!-- Modal Inner Body Area -->
-            <div class="modal-inner" style="padding: 22px 28px; overflow-y: auto; flex: 1; max-height: calc(92vh - 80px);">
+            <div class="modal-inner" style="padding: 22px 28px; overflow-y: auto; flex: 1; max-height: calc(92vh - 80px); position: relative;">
+                @if (IsLoadingReturnFormData)
+                {
+                    <div role="status" aria-live="polite" style="position: absolute; inset: 0; z-index: 20; display: flex; align-items: center; justify-content: center; gap: 10px; background: rgba(255, 255, 255, 0.88); color: #334155; font-size: 0.9rem; font-weight: 600;">
+                        <span class="spinner-border spinner-border-sm text-primary"></span>
+                        <span>Loading return setup...</span>
+                    </div>
+                }
                 <EditForm Model="CurrentReturnRequest" OnValidSubmit="SubmitReturn" autocomplete="off" onkeydown="if(event.key==='Enter' && event.target.tagName==='INPUT' && event.target.type!=='submit'){event.preventDefault();}">
                     <DataAnnotationsValidator />
                     <ValidationSummary />
@@ -1189,6 +1196,8 @@
     private bool IsPageLoading = true;
     private bool IsLoadingLogs = false;
     private bool HasLoadedReturnFormData = false;
+    private bool IsLoadingReturnFormData = false;
+    private Task? _deferredReturnFormLoadTask;
     private string SearchText = "";
     private DateTime? FilterLogFromDate = DateTime.Now.Date;
     private DateTime? FilterLogToDate = DateTime.Now.Date;
@@ -1344,10 +1353,6 @@
         try
         {
             var response = await CreateLabCareClient().GetAsync("api/Branch/get");
-            if (!response.IsSuccessStatusCode)
-            {
-                response = await CreateClient().GetAsync("api/Branch/get");
-            }
             if (!response.IsSuccessStatusCode)
             {
                 Console.WriteLine($"[SalesReturn] Failed to load branches: {response.StatusCode}");
@@ -1543,26 +1548,36 @@
             return;
         }
 
-        if (!HasLoadedReturnFormData)
-        {
-            await Task.WhenAll(
-                LoadBranchListAsync(),
-                LoadCounterListAsync(),
-                LoadItems(),
-                LoadStocks(),
-                LoadWarehouses(),
-                LoadPatientsAndSales(),
-                LoadActiveReturnShiftsAsync());
-            HasLoadedReturnFormData = true;
-        }
-        else
-        {
-            await LoadActiveReturnShiftsAsync();
-        }
-
-        SetDefaultReturnBranchAndCounter();
         ResetForm();
         ShowModal = true;
+        IsLoadingReturnFormData = true;
+        await InvokeAsync(StateHasChanged);
+
+        try
+        {
+            if (!HasLoadedReturnFormData)
+            {
+                _deferredReturnFormLoadTask = Task.WhenAll(LoadItems(), LoadPatientsAndSales());
+                await Task.WhenAll(
+                    LoadBranchListAsync(),
+                    LoadCounterListAsync(),
+                    LoadWarehouses(),
+                    LoadActiveReturnShiftsAsync());
+                HasLoadedReturnFormData = true;
+            }
+            else
+            {
+                await LoadActiveReturnShiftsAsync();
+            }
+
+            SetDefaultReturnBranchAndCounter();
+            ResetForm();
+        }
+        finally
+        {
+            IsLoadingReturnFormData = false;
+            await InvokeAsync(StateHasChanged);
+        }
 
         if (ActiveReturnShifts.Count == 0)
         {
@@ -1824,6 +1839,11 @@
 
         try
         {
+            if (_deferredReturnFormLoadTask != null)
+            {
+                await _deferredReturnFormLoadTask;
+            }
+
             var matchingSales = FindMatchingSalesForPatient(patient);
 
             // If no matching sales found in memory, refresh sales list from server

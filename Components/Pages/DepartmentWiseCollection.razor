@@ -222,25 +222,26 @@
                     {
                         <p class="dc-empty dc-category-error">Pharmacy collections unavailable: @pharmacySalesError</p>
                     }
-                    else if (!PharmacyStoreGroups.Any())
+                    else if (!PharmacyStoreRows.Any())
                     {
                         <p class="dc-empty">No pharmacy collections.</p>
                     }
                     else
                     {
-                        @foreach (var store in PharmacyStoreGroups)
+                        @foreach (var store in PharmacyStoreRows)
                         {
-                            <button type="button" class="dc-collection-row" @onclick="() => OpenPharmacyDetails(store.Key)">
-                                <span title="@store.Key">@store.Key</span>
-                                <strong>@Money(store.Sum(GetPharmacyBillCollectedAmount))</strong>
+                            var storeName = GetPharmacyStoreName(store);
+                            <button type="button" class="dc-collection-row" @onclick="() => OpenPharmacyDetails(storeName)">
+                                <span title="@storeName">@storeName</span>
+                                <strong>@Money(GetPharmacyStoreCollectedAmount(store))</strong>
                             </button>
                         }
                     }
                     @if (string.IsNullOrWhiteSpace(pharmacySalesError))
                     {
-                        <div class="dc-category-total"><span>Total Collected</span><strong>@Money(PharmacySalesForSelectedFilters.Sum(GetPharmacyBillCollectedAmount))</strong></div>
+                        <div class="dc-category-total"><span>Total Collected</span><strong>@Money(PharmacyCollectedAmount)</strong></div>
                         <div class="dc-category-paymodes">
-                            @foreach (var mode in GetPharmacyPaymodeRows(PharmacySalesForSelectedFilters))
+                            @foreach (var mode in PharmacyPaymodeRows)
                             {
                                 <div class="dc-category-paymode @GetPaymodeRowClass(mode.paymode)">
                                     <span>@GetPaymodeDisplayName(mode.paymode)</span><strong>@Money(mode.amount)</strong>
@@ -400,7 +401,7 @@
                                 <span>Collected:</span>
                                 <strong>@(selectedCategoryDetails is not null
                                     ? Money(selectedCategoryDetails.Amount)
-                                    : Money(SelectedPharmacySales.Sum(GetPharmacyBillCollectedAmount)))</strong>
+                                    : Money(SelectedPharmacyStoreCollectedAmount))</strong>
                             </div>
                             <button type="button" class="dc-modal-close" aria-label="Close details" @onclick="CloseDetails">
                                 <i class="bi bi-x-lg"></i>
@@ -647,7 +648,15 @@
                         else
                         {
                             <div class="dc-modal-body">
-                                @if (SelectedPharmacySales.Count == 0)
+                                @if (isLoadingPharmacyStoreSales)
+                                {
+                                    <p class="dc-empty">Loading pharmacy bill details...</p>
+                                }
+                                else if (!string.IsNullOrWhiteSpace(pharmacyStoreSalesError))
+                                {
+                                    <p class="dc-empty dc-category-error">Pharmacy bill details unavailable: @pharmacyStoreSalesError</p>
+                                }
+                                else if (!SelectedPharmacySales.Any())
                                 {
                                     <p class="dc-empty">No collected pharmacy bills were returned for this store.</p>
                                 }
@@ -795,10 +804,13 @@
     private List<DepartmentMasterModel> departments = new();
     private List<Booking.Models.BranchModel> branches = new();
     private List<CounterMasterModel> counters = new();
-    private List<sales_master> pharmacySales = new();
+    private PharmacyCollectionSummary? pharmacyCollectionSummary;
     private DepartmentCollectionSummaryResponse? reportData;
     private DepartmentCategoryRow? selectedCategoryDetails;
     private string? selectedPharmacyStore;
+    private List<sales_master> pharmacyStoreSales = new();
+    private bool isLoadingPharmacyStoreSales;
+    private string? pharmacyStoreSalesError;
     private bool showMetricDetails;
     private string selectedMetricTitle = string.Empty;
     private string selectedMetricAmount = string.Empty;
@@ -818,7 +830,6 @@
     private List<sales_return_master> pharmacySalesReturns = new();
     private bool isLoading = true;
     private bool initialized;
-    private bool hasLoadedPharmacySales;
     private bool hasLoadedPharmacySalesReturns;
 
     private DepartmentAdvanceSummary AdvanceSummary => reportData?.advance_summary ?? new();
@@ -902,7 +913,11 @@
     private decimal LabCollectedAmount =>
         LabDepartmentRows.Sum(row => row.collected_amount);
     private decimal PharmacyCollectedAmount =>
-        PharmacySalesForSelectedFilters.Sum(GetPharmacyBillCollectedAmount);
+        !IncludesPharmacyForSelectedFilters
+            ? 0
+            : pharmacyCollectionSummary?.collected_amount ??
+              pharmacyCollectionSummary?.total_collected ??
+              0;
     private bool IncludesPharmacyForSelectedFilters =>
         selectedDptCode <= 0 || IsPharmacyDepartmentCode(selectedDptCode);
     private decimal PharmacyOldDueCollectedForSelectedFilters =>
@@ -977,7 +992,7 @@
                 AddAmount(mode.paymode, mode.amount);
             }
 
-            foreach (var mode in GetPharmacyPaymodeRows(PharmacySalesForSelectedFilters))
+            foreach (var mode in PharmacyPaymodeRows)
             {
                 AddAmount(mode.paymode, mode.bill_amount);
             }
@@ -1046,6 +1061,18 @@
         !IncludesPharmacyForSelectedFilters
             ? Money(0)
             : string.IsNullOrWhiteSpace(pharmacySalesError) ? Money(PharmacyCollectedAmount) : "Unavailable";
+    private List<DepartmentPaymodeSummary> PharmacyPaymodeRows =>
+        !IncludesPharmacyForSelectedFilters
+            ? new()
+            : AddDueAndTotal(
+                pharmacyCollectionSummary?.paymodes?.Where(mode => !string.IsNullOrWhiteSpace(mode.paymode))
+                    .Select(mode => new DepartmentPaymodeSummary
+                    {
+                        paymode = mode.paymode!,
+                        bill_amount = mode.amount.GetValueOrDefault(),
+                        amount = mode.amount.GetValueOrDefault()
+                    }) ?? Enumerable.Empty<DepartmentPaymodeSummary>(),
+                pharmacyCollectionSummary?.due_amount.GetValueOrDefault() ?? 0);
     private List<HmsFastCollectionDepartmentSummary> PharmacyAccountDepartmentRows =>
         !IncludesPharmacyForSelectedFilters
             ? new()
@@ -1055,26 +1082,32 @@
     private decimal PharmacyOldDueCollectedAmount =>
         PharmacyAccountDepartmentRows.Any(row => row.due_collected.HasValue)
             ? (decimal)PharmacyAccountDepartmentRows.Sum(row => row.due_collected.GetValueOrDefault())
-            : (decimal)(pharmacyAccountSummary?.totals?.due_collected ?? 0);
+            : pharmacyAccountSummary?.totals?.due_collected is double dueCollected
+                ? (decimal)dueCollected
+                : pharmacyCollectionSummary?.due_collected ?? 0;
     private decimal PharmacySalesReturnAmount =>
-        PharmacyAccountDepartmentRows.Any(row => row.sales_return.HasValue)
+        pharmacyCollectionSummary?.sales_return ??
+        (PharmacyAccountDepartmentRows.Any(row => row.sales_return.HasValue)
             ? (decimal)PharmacyAccountDepartmentRows.Sum(row => row.sales_return.GetValueOrDefault())
-            : PharmacySalesReturnsForSelectedFilters.Sum(row => row.amount);
+            : PharmacySalesReturnsForSelectedFilters.Sum(row => row.amount));
     private string PharmacyOldDueCollectedDisplay =>
         selectedDptCode > 0 && !IsPharmacyDepartmentCode(selectedDptCode)
             ? Money(0)
-            : pharmacyAccountSummary is null ? "Unavailable" : Money(PharmacyOldDueCollectedAmount);
+            : pharmacyAccountSummary is null && pharmacyCollectionSummary is null
+                ? "Unavailable"
+                : Money(PharmacyOldDueCollectedAmount);
     private string PharmacySalesReturnAmountDisplay =>
         selectedDptCode > 0 && !IsPharmacyDepartmentCode(selectedDptCode)
             ? Money(0)
-            : PharmacyAccountDepartmentRows.Any(row => row.sales_return.HasValue)
+            : pharmacyCollectionSummary?.sales_return.HasValue == true ||
+              PharmacyAccountDepartmentRows.Any(row => row.sales_return.HasValue)
                 ? Money(PharmacySalesReturnAmount)
                 : string.IsNullOrWhiteSpace(pharmacySalesReturnError)
                     ? Money(PharmacySalesReturnAmount)
                     : "Unavailable";
     private string TotalNetAmountDisplay =>
         string.IsNullOrWhiteSpace(pharmacySalesError)
-            ? Money((reportData?.total_net_amount ?? 0) + PharmacySalesForSelectedFilters.Sum(sale => sale.netamount))
+            ? Money((reportData?.total_net_amount ?? 0) + (pharmacyCollectionSummary?.net_amount ?? 0))
             : "Unavailable";
     private string TotalCollectedAmountDisplay =>
         pharmacyAccountSummary is not null &&
@@ -1084,26 +1117,6 @@
            string.IsNullOrWhiteSpace(pharmacySalesReturnError))))
             ? Money(TotalCollectedAmount)
             : "Unavailable";
-    private IEnumerable<sales_master> PharmacySalesForSelectedFilters
-    {
-        get
-        {
-            if (selectedDptCode > 0 && !IsPharmacyDepartmentCode(selectedDptCode))
-            {
-                return Enumerable.Empty<sales_master>();
-            }
-
-            return pharmacySales.Where(sale =>
-                !sale.deleted &&
-                (string.IsNullOrWhiteSpace(tenantCode) ||
-                 string.IsNullOrWhiteSpace(sale.tenantcode) ||
-                 string.Equals(sale.tenantcode.Trim(), tenantCode.Trim(), StringComparison.OrdinalIgnoreCase)) &&
-                (sale.createddate != default ? sale.createddate.Date : sale.billdate.Date) >= fromDate.Date &&
-                (sale.createddate != default ? sale.createddate.Date : sale.billdate.Date) <= toDate.Date &&
-                (selectedBhCode <= 0 || !sale.bh_code.HasValue || sale.bh_code.Value == selectedBhCode) &&
-                (selectedCntCode <= 0 || !sale.cntcode.HasValue || sale.cntcode.Value == selectedCntCode));
-        }
-    }
     private IEnumerable<sales_return_master> PharmacySalesReturnsForSelectedFilters =>
         pharmacySalesReturns.Where(row =>
             !row.deleted &&
@@ -1115,17 +1128,32 @@
              string.Equals(row.tenantcode.Trim(), tenantCode.Trim(), StringComparison.OrdinalIgnoreCase)) &&
             (selectedBhCode <= 0 || row.bh_code == selectedBhCode) &&
             (selectedCntCode <= 0 || row.cntcode == selectedCntCode));
-    private IEnumerable<IGrouping<string, sales_master>> PharmacyStoreGroups =>
-        PharmacySalesForSelectedFilters
-            .GroupBy(GetPharmacyStoreName, StringComparer.OrdinalIgnoreCase)
-            .OrderBy(group => PharmacyStoreOrder(group.Key))
-            .ThenBy(group => group.Key, StringComparer.OrdinalIgnoreCase);
-    private List<sales_master> SelectedPharmacySales =>
+    private IEnumerable<PharmacyCollectionStoreSummary> PharmacyStoreRows =>
+        !IncludesPharmacyForSelectedFilters
+            ? Enumerable.Empty<PharmacyCollectionStoreSummary>()
+            : (pharmacyCollectionSummary?.store_wise ?? new())
+                .OrderBy(store => PharmacyStoreOrder(GetPharmacyStoreName(store)))
+                .ThenBy(store => GetPharmacyStoreName(store), StringComparer.OrdinalIgnoreCase);
+    private PharmacyCollectionStoreSummary? SelectedPharmacyStoreSummary =>
         string.IsNullOrWhiteSpace(selectedPharmacyStore)
+            ? null
+            : PharmacyStoreRows.FirstOrDefault(store =>
+                string.Equals(GetPharmacyStoreName(store), selectedPharmacyStore, StringComparison.OrdinalIgnoreCase));
+    private decimal SelectedPharmacyStoreCollectedAmount =>
+        SelectedPharmacyStoreSummary is { } store ? GetPharmacyStoreCollectedAmount(store) : 0;
+    private List<sales_master> SelectedPharmacySales =>
+        SelectedPharmacyStoreSummary is not { } store
             ? new()
-            : PharmacySalesForSelectedFilters
-                .Where(sale => string.Equals(GetPharmacyStoreName(sale), selectedPharmacyStore, StringComparison.OrdinalIgnoreCase))
-                .Where(sale => GetPharmacyBillCollectedAmount(sale) > 0)
+            : pharmacyStoreSales
+                .Where(sale =>
+                    !sale.deleted &&
+                    GetPharmacyBillCollectedAmount(sale) > 0 &&
+                    (string.IsNullOrWhiteSpace(tenantCode) ||
+                     string.IsNullOrWhiteSpace(sale.tenantcode) ||
+                     string.Equals(sale.tenantcode.Trim(), tenantCode.Trim(), StringComparison.OrdinalIgnoreCase)) &&
+                    (sale.createddate != default ? sale.createddate.Date : sale.billdate.Date) >= fromDate.Date &&
+                    (sale.createddate != default ? sale.createddate.Date : sale.billdate.Date) <= toDate.Date &&
+                    string.Equals(GetPharmacyStoreName(sale), selectedPharmacyStore, StringComparison.OrdinalIgnoreCase))
                 .OrderByDescending(sale => sale.createddate != default ? sale.createddate : sale.billdate)
                 .ToList();
 
@@ -1163,20 +1191,25 @@
                 throw new InvalidOperationException("Tenant code is unavailable; departmental collection cannot be loaded.");
             }
 
-            departments = await GetListAsync<DepartmentMasterModel>("api/DepartmentMaster/get");
+            var departmentsTask = GetListAsync<DepartmentMasterModel>("api/DepartmentMaster/get");
+            var branchesTask = GetListAsync<Booking.Models.BranchModel>("api/Branch/get", "LabCareUrl");
+            var countersTask = GetListAsync<CounterMasterModel>("api/CounterMaster/get");
+            await Task.WhenAll(departmentsTask, branchesTask, countersTask);
+
+            departments = await departmentsTask;
             departments = departments
                 .Where(department => !department.deleted)
                 .OrderBy(department => department.orderno)
                 .ThenBy(department => department.name)
                 .ToList();
 
-            branches = (await GetListAsync<Booking.Models.BranchModel>("api/Branch/get", "LabCareUrl"))
+            branches = (await branchesTask)
                 .Where(branch => !branch.deleted)
                 .OrderBy(branch => branch.order_no)
                 .ThenBy(branch => branch.name)
                 .ToList();
 
-            counters = (await GetListAsync<CounterMasterModel>("api/CounterMaster/get"))
+            counters = (await countersTask)
                 .Where(counter => !counter.deleted)
                 .OrderBy(counter => counter.orderno)
                 .ThenBy(counter => counter.name)
@@ -1257,17 +1290,19 @@
 
             reportData = DeserializeSummary(json);
 
+            var pharmacySalesTask = LoadPharmacySalesAsync();
+            var pharmacyAccountDataTask = LoadPharmacyAccountDataAsync();
             try
             {
-                await LoadPharmacySalesAsync();
+                await pharmacySalesTask;
             }
             catch (Exception ex)
             {
                 pharmacySalesError = ex.Message;
-                ToastService.ShowError($"Unable to load pharmacy collection from sales: {ex.Message}");
+                ToastService.ShowError($"Unable to load pharmacy collection summary: {ex.Message}");
             }
 
-            await LoadPharmacyAccountDataAsync();
+            await pharmacyAccountDataTask;
         }
         catch (Exception ex)
         {
@@ -1283,12 +1318,10 @@
 
     private async Task LoadPharmacySalesAsync()
     {
-        if (hasLoadedPharmacySales)
-        {
-            return;
-        }
-
-        using var request = CreateApiRequest("api/ItemMaster/getsales");
+        pharmacyCollectionSummary = null;
+        pharmacySalesError = null;
+        var route = $"api/ItemMaster/getpharmacysummary?fromdate={fromDate:yyyy-MM-dd}&todate={toDate:yyyy-MM-dd}";
+        using var request = CreateApiRequest(route);
         request.Headers.TryAddWithoutValidation("tenantcode", tenantCode);
         request.Headers.TryAddWithoutValidation("tenant-code", tenantCode);
         using var response = await ClientFactory.CreateClient("DoctorApi").SendAsync(request);
@@ -1296,11 +1329,10 @@
         if (!response.IsSuccessStatusCode)
         {
             throw new HttpRequestException(
-                $"Pharmacy sales request failed with {(int)response.StatusCode} {response.ReasonPhrase}: {json}");
+                $"Pharmacy summary request failed with {(int)response.StatusCode} {response.ReasonPhrase}: {json}");
         }
 
-        pharmacySales = DeserializePharmacySales(json);
-        hasLoadedPharmacySales = true;
+        pharmacyCollectionSummary = DeserializePharmacyCollectionSummary(json);
         pharmacySalesError = null;
     }
 
@@ -1517,24 +1549,103 @@
             }) ?? new();
     }
 
-    private static List<sales_master> DeserializePharmacySales(string json)
+    private static PharmacyCollectionSummary DeserializePharmacyCollectionSummary(string json)
     {
         if (string.IsNullOrWhiteSpace(json))
         {
-            return new();
+            throw new JsonException("Pharmacy summary returned an empty response.");
         }
 
         using var document = JsonDocument.Parse(json);
         var root = document.RootElement;
+        if (TryGetProperty(root, "status", out var status) &&
+            status.ValueKind == JsonValueKind.String &&
+            !string.Equals(status.GetString(), "Success", StringComparison.OrdinalIgnoreCase))
+        {
+            var message = TryGetProperty(root, "message", out var statusMessage) ? statusMessage.GetString() : null;
+            throw new InvalidOperationException(string.IsNullOrWhiteSpace(message)
+                ? $"The pharmacy summary API reported status '{status.GetString()}'."
+                : message);
+        }
+
         if (TryGetProperty(root, "success", out var success) && success.ValueKind == JsonValueKind.False)
         {
             var message = TryGetProperty(root, "message", out var error) ? error.GetString() : null;
             throw new InvalidOperationException(string.IsNullOrWhiteSpace(message)
-                ? "The sales API reported a failure."
+                ? "The pharmacy summary API reported a failure."
                 : message);
         }
 
-        for (var depth = 0; depth < 4 && root.ValueKind != JsonValueKind.Array; depth++)
+        for (var depth = 0; depth < 4 && root.ValueKind == JsonValueKind.Object; depth++)
+        {
+            if (TryGetProperty(root, "dept", out _) &&
+                TryGetProperty(root, "store_wise", out _))
+            {
+                break;
+            }
+
+            JsonElement nested = default;
+            foreach (var name in new[] { "data", "value", "result" })
+            {
+                if (TryGetProperty(root, name, out var property) &&
+                    property.ValueKind == JsonValueKind.Object)
+                {
+                    nested = property;
+                    break;
+                }
+            }
+
+            if (nested.ValueKind != JsonValueKind.Object)
+            {
+                break;
+            }
+
+            root = nested;
+        }
+
+        if (root.ValueKind != JsonValueKind.Object ||
+            !TryGetProperty(root, "store_wise", out var storeWise) ||
+            storeWise.ValueKind != JsonValueKind.Array)
+        {
+            throw new JsonException("Pharmacy summary returned an unsupported response shape.");
+        }
+
+        var options = new JsonSerializerOptions(JsonOptions)
+        {
+            NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowReadingFromString
+        };
+        return root.Deserialize<PharmacyCollectionSummary>(options)
+            ?? throw new JsonException("Pharmacy summary returned no report data.");
+    }
+
+    private static List<sales_master> DeserializePharmacyStoreSales(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            throw new JsonException("Pharmacy sales returned an empty response.");
+        }
+
+        using var document = JsonDocument.Parse(json);
+        var root = document.RootElement;
+        if (TryGetProperty(root, "status", out var status) &&
+            status.ValueKind == JsonValueKind.String &&
+            !string.Equals(status.GetString(), "Success", StringComparison.OrdinalIgnoreCase))
+        {
+            var message = TryGetProperty(root, "message", out var statusMessage) ? statusMessage.GetString() : null;
+            throw new InvalidOperationException(string.IsNullOrWhiteSpace(message)
+                ? $"The pharmacy sales API reported status '{status.GetString()}'."
+                : message);
+        }
+
+        if (TryGetProperty(root, "success", out var success) && success.ValueKind == JsonValueKind.False)
+        {
+            var message = TryGetProperty(root, "message", out var error) ? error.GetString() : null;
+            throw new InvalidOperationException(string.IsNullOrWhiteSpace(message)
+                ? "The pharmacy sales API reported a failure."
+                : message);
+        }
+
+        for (var depth = 0; depth < 5 && root.ValueKind != JsonValueKind.Array; depth++)
         {
             if (root.ValueKind != JsonValueKind.Object)
             {
@@ -1542,27 +1653,24 @@
             }
 
             JsonElement nested = default;
-            var found = false;
             foreach (var name in new[] { "data", "value", "result", "records" })
             {
-                if (TryGetProperty(root, name, out var property) &&
-                    property.ValueKind is JsonValueKind.Array or JsonValueKind.Object)
+                if (TryGetProperty(root, name, out var value) &&
+                    value.ValueKind is JsonValueKind.Array or JsonValueKind.Object)
                 {
-                    nested = property;
-                    found = true;
+                    nested = value;
                     break;
                 }
             }
 
-            if (!found)
+            if (nested.ValueKind == JsonValueKind.Undefined)
             {
                 nested = root.EnumerateObject()
                     .Select(property => property.Value)
                     .FirstOrDefault(value => value.ValueKind == JsonValueKind.Array);
-                found = nested.ValueKind == JsonValueKind.Array;
             }
 
-            if (!found)
+            if (nested.ValueKind is not (JsonValueKind.Array or JsonValueKind.Object))
             {
                 break;
             }
@@ -1572,7 +1680,7 @@
 
         if (root.ValueKind != JsonValueKind.Array)
         {
-            throw new JsonException("The sales endpoint response did not contain a sales list.");
+            throw new JsonException("Pharmacy sales returned an unsupported response shape.");
         }
 
         var options = new JsonSerializerOptions
@@ -1580,28 +1688,25 @@
             PropertyNameCaseInsensitive = true,
             NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowReadingFromString
         };
-        var result = new List<sales_master>();
+        var sales = new List<sales_master>();
         foreach (var item in root.EnumerateArray())
         {
-            var master = item;
+            var saleElement = item;
             if (item.ValueKind == JsonValueKind.Object &&
-                TryGetProperty(item, "master", out var wrappedMaster) &&
-                wrappedMaster.ValueKind == JsonValueKind.Object)
+                TryGetProperty(item, "master", out var master) &&
+                master.ValueKind == JsonValueKind.Object)
             {
-                master = wrappedMaster;
+                saleElement = master;
             }
 
-            if (master.ValueKind == JsonValueKind.Object)
+            if (saleElement.ValueKind == JsonValueKind.Object &&
+                JsonSerializer.Deserialize<sales_master>(saleElement.GetRawText(), options) is { } sale)
             {
-                var sale = JsonSerializer.Deserialize<sales_master>(master.GetRawText(), options);
-                if (sale is not null)
-                {
-                    result.Add(sale);
-                }
+                sales.Add(sale);
             }
         }
 
-        return result;
+        return sales;
     }
 
     private bool IsLabDepartment(DepartmentCollectionItem row)
@@ -1787,26 +1892,6 @@
         return AddDueAndTotal(paymodes, items.Sum(row => row.today_due));
     }
 
-    private static List<DepartmentPaymodeSummary> GetPharmacyPaymodeRows(IEnumerable<sales_master> sales)
-    {
-        var items = sales.ToList();
-        var paymodes = items
-            .GroupBy(sale => string.IsNullOrWhiteSpace(sale.paymentmode) ? "Other" : sale.paymentmode.Trim(),
-                StringComparer.OrdinalIgnoreCase)
-            .Select(group =>
-            {
-                var amount = group.Sum(GetPharmacyBillCollectedAmount);
-                return new DepartmentPaymodeSummary
-                {
-                    paymode = group.Key,
-                    bill_amount = amount,
-                    amount = amount
-                };
-            });
-        var due = items.Sum(sale => Math.Max(0m, sale.netamount - GetPharmacyBillCollectedAmount(sale)));
-        return AddDueAndTotal(paymodes, due);
-    }
-
     private static List<DepartmentPaymodeSummary> AddDueAndTotal(
         IEnumerable<DepartmentPaymodeSummary> paymodes,
         decimal due)
@@ -1832,8 +1917,14 @@
         return rows;
     }
 
+    private static string GetPharmacyStoreName(PharmacyCollectionStoreSummary store) =>
+        string.IsNullOrWhiteSpace(store.warehousename) ? "Other Pharmacy" : store.warehousename.Trim();
+
     private static string GetPharmacyStoreName(sales_master sale) =>
         string.IsNullOrWhiteSpace(sale.warehousefield) ? "Other Pharmacy" : sale.warehousefield.Trim();
+
+    private static decimal GetPharmacyStoreCollectedAmount(PharmacyCollectionStoreSummary store) =>
+        store.collected_amount ?? store.total_collected ?? 0;
 
     private static decimal GetPharmacyBillCollectedAmount(sales_master sale) =>
         sale.collectedamount + sale.paidviareceipt;
@@ -1935,7 +2026,7 @@
         OpenMetricDetails("Lab collected", Money(LabCollectedAmount), GetPaymodeDetails(GetDepartmentPaymodeRows(LabDepartmentRows)));
 
     private void OpenPharmacyCollectedDetails() =>
-        OpenMetricDetails("Pharmacy collected", PharmacyCollectedAmountDisplay, GetPaymodeDetails(GetPharmacyPaymodeRows(PharmacySalesForSelectedFilters)));
+        OpenMetricDetails("Pharmacy collected", PharmacyCollectedAmountDisplay, GetPaymodeDetails(PharmacyPaymodeRows));
 
     private void OpenAdvanceDepositedDetails() =>
         OpenMetricDetails("Advance deposited", Money(reportData?.total_advance_deposited ?? 0), new());
@@ -1977,10 +2068,36 @@
         selectedPharmacyStore = null;
     }
 
-    private void OpenPharmacyDetails(string store)
+    private async Task OpenPharmacyDetails(string store)
     {
         selectedCategoryDetails = null;
         selectedPharmacyStore = store;
+        pharmacyStoreSales.Clear();
+        pharmacyStoreSalesError = null;
+        isLoadingPharmacyStoreSales = true;
+        try
+        {
+            var route = $"api/ItemMaster/getsales?fromdate={fromDate:yyyy-MM-dd}&todate={toDate:yyyy-MM-dd}";
+            using var request = CreateApiRequest(route);
+            using var response = await ClientFactory.CreateClient("DoctorApi").SendAsync(request);
+            var json = await response.Content.ReadAsStringAsync();
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new HttpRequestException(
+                    $"Pharmacy sales request failed with {(int)response.StatusCode} {response.ReasonPhrase}: {json}");
+            }
+
+            pharmacyStoreSales = DeserializePharmacyStoreSales(json);
+        }
+        catch (Exception ex)
+        {
+            pharmacyStoreSalesError = ex.Message;
+            Console.WriteLine($"[DepartmentWiseCollection] Error loading pharmacy bill details: {ex.Message}");
+        }
+        finally
+        {
+            isLoadingPharmacyStoreSales = false;
+        }
     }
 
     private void CloseDetails()
@@ -2073,6 +2190,49 @@
 
     private static string Date(DateTime? value) =>
         value.HasValue ? value.Value.ToString("dd MMM yyyy", CultureInfo.CurrentCulture) : "—";
+
+    private sealed class PharmacyCollectionSummary
+    {
+        public string? dept { get; set; }
+        public decimal? gross_amount { get; set; }
+        public decimal? discount_amount { get; set; }
+        public decimal? roundoff { get; set; }
+        public decimal? net_amount { get; set; }
+        public decimal? collected_amount { get; set; }
+        public decimal? due_collected { get; set; }
+        public decimal? total_collected { get; set; }
+        public decimal? sales_return { get; set; }
+        public decimal? due_amount { get; set; }
+        public decimal? outstanding_due_overall { get; set; }
+        public List<PharmacyCollectionPaymode> paymodes { get; set; } = new();
+        public List<PharmacyCollectionStoreSummary> store_wise { get; set; } = new();
+    }
+
+    private sealed class PharmacyCollectionStoreSummary
+    {
+        public long? warehousecode { get; set; }
+        public string? warehousename { get; set; }
+        public int? visit_count { get; set; }
+        public int? bill_count { get; set; }
+        public decimal? gross_amount { get; set; }
+        public decimal? discount_amount { get; set; }
+        public decimal? roundoff { get; set; }
+        public decimal? net_amount { get; set; }
+        public decimal? collected_amount { get; set; }
+        public decimal? due_collected { get; set; }
+        public decimal? total_collected { get; set; }
+        public decimal? sales_return { get; set; }
+        public decimal? due_amount { get; set; }
+        public decimal? outstanding_due_overall { get; set; }
+        public List<PharmacyCollectionPaymode> paymodes { get; set; } = new();
+    }
+
+    private sealed class PharmacyCollectionPaymode
+    {
+        public string? paymode { get; set; }
+        public decimal? amount { get; set; }
+        public int? bill_count { get; set; }
+    }
 
     private sealed record MetricDetail(string Label, string Value, string? Description = null);
 

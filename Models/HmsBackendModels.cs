@@ -125,6 +125,7 @@ namespace Booking.Models
         public double? unit_rate { get; set; }
         public double? amount { get; set; }
         public double? discount { get; set; }
+        public double? discount_per { get; set; }
         public double? final_amount { get; set; }
         public double? qty { get; set; }
         public double? gst_per { get; set; }

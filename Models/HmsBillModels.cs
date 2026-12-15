@@ -75,6 +75,8 @@ namespace Booking.Models
         public decimal amount { get; set; }
         public decimal qty { get; set; } = 1;
         public decimal discount { get; set; } // value
+        [System.Text.Json.Serialization.JsonPropertyName("discount_per")]
+        public decimal discountper { get; set; }
         public decimal gst_per { get; set; }
         public int ttid { get; set; } = 1;
         public string? requestdetailsid { get; set; }
