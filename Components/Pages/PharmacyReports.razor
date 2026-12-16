@@ -176,6 +176,37 @@
                             </div>
                         }
 
+                        @if (selectedReportKey == "SCHEDULE_REGISTER")
+                        {
+                            <div class="filter-item-wrap filter-item-store">
+                                <label class="filter-label"><i class="bi bi-capsule me-1 text-primary"></i> Schedule</label>
+                                <select class="form-control premium-filter-control"
+                                        value="@selectedScheduleId"
+                                        @onchange="OnScheduleChanged"
+                                        disabled="@(isLoadingSchedules || ScheduleMasterList.Count == 0)">
+                                    @if (isLoadingSchedules)
+                                    {
+                                        <option value="0">Loading Schedules...</option>
+                                    }
+                                    else if (ScheduleMasterList.Count == 0)
+                                    {
+                                        <option value="0">@(string.IsNullOrWhiteSpace(scheduleMasterError) ? "No Schedules Available" : "Unable to Load Schedules")</option>
+                                    }
+                                    else
+                                    {
+                                        @foreach (var schedule in ScheduleMasterList)
+                                        {
+                                            <option value="@schedule.scheduleid">
+                                                @(string.IsNullOrWhiteSpace(schedule.schedulecode)
+                                                    ? schedule.schedulename
+                                                    : $"{schedule.schedulecode} - {schedule.schedulename}")
+                                            </option>
+                                        }
+                                    }
+                                </select>
+                            </div>
+                        }
+
                         @if (selectedReportKey == "ITEM_WISE_STOCK")
                         {
                             <div class="filter-item-wrap filter-item-store">
@@ -369,7 +400,9 @@
                             {
                                 @if (hasPreviewReportRight)
                                 {
-                                    <button type="button" class="btn-report-show" disabled="@isGeneratingReport" @onclick="LoadReportPreview">
+                                    <button type="button" class="btn-report-show"
+                                            disabled="@(isGeneratingReport || (selectedReportKey == "SCHEDULE_REGISTER" && (isLoadingSchedules || selectedScheduleId <= 0)))"
+                                            @onclick="LoadReportPreview">
                                         @if (isGeneratingReport)
                                         {
                                             <span class="spinner-border spinner-border-sm me-1"></span>
@@ -446,8 +479,10 @@
                                 <div class="preview-placeholder">
                                     <i class="bi bi-file-earmark-pdf text-muted" style="font-size: 3.5rem;"></i>
                                     <h4 class="mt-3 text-secondary fw-bold">Report Ready to Generate</h4>
-                                    <p class="text-muted" style="font-size: 0.85rem;">Select store & dates above, then click <strong>Show</strong> to view.</p>
-                                    <button type="button" class="btn-report-show preview-placeholder-button" @onclick="LoadReportPreview">
+                                    <p class="text-muted" style="font-size: 0.85rem;">@(selectedReportKey == "SCHEDULE_REGISTER" ? "Select a schedule and dates above, then click Show to view." : "Select store & dates above, then click Show to view.")</p>
+                                    <button type="button" class="btn-report-show preview-placeholder-button"
+                                            disabled="@(isGeneratingReport || (selectedReportKey == "SCHEDULE_REGISTER" && (isLoadingSchedules || selectedScheduleId <= 0)))"
+                                            @onclick="LoadReportPreview">
                                         <i class="bi bi-play-fill me-1"></i> Show Report
                                     </button>
                                 </div>
@@ -1497,10 +1532,15 @@
     private bool hasLoadedReport = false;
 
     private long selectedWarehouseCode = 0;
+    private long selectedScheduleId;
     private DateTime selectedFromDate = new DateTime(DateTime.Now.Year, DateTime.Now.Month, 1);
     private DateTime selectedToDate = DateTime.Now;
 
     private List<warehouse_master> WarehouseList = new();
+    private List<schedule_master> ScheduleMasterList = new();
+    private bool isLoadingSchedules;
+    private bool scheduleMasterLoaded;
+    private string scheduleMasterError = "";
     private List<parent_category_master> ParentCategoryList = new();
     private string selectedStockCategoryCode = "";
     private string stockItemSearchText = "";
@@ -1685,6 +1725,110 @@
         }
     }
 
+    private long GetScheduleMasterUserCode()
+    {
+        if (TenantState?.UserCode > 0)
+        {
+            return TenantState.UserCode;
+        }
+
+        if (TenantState?.UserData?.UserCode.HasValue == true && TenantState.UserData.UserCode.Value > 0)
+        {
+            return TenantState.UserData.UserCode.Value;
+        }
+
+        return 1;
+    }
+
+    private async Task LoadScheduleMasterAsync()
+    {
+        if (scheduleMasterLoaded || isLoadingSchedules)
+        {
+            return;
+        }
+
+        isLoadingSchedules = true;
+        scheduleMasterError = "";
+        try
+        {
+            var client = ClientFactory.CreateClient("InventoryApi");
+            client.DefaultRequestHeaders.Remove("tenantcode");
+            client.DefaultRequestHeaders.Remove("usercode");
+            if (!string.IsNullOrWhiteSpace(DefaultTenant))
+            {
+                client.DefaultRequestHeaders.Add("tenantcode", DefaultTenant);
+            }
+            client.DefaultRequestHeaders.Add("usercode", GetScheduleMasterUserCode().ToString());
+
+            using var response = await client.GetAsync("ItemMaster/getallschedule");
+            var body = await response.Content.ReadAsStringAsync();
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new HttpRequestException($"Schedule list request failed ({(int)response.StatusCode}): {body}");
+            }
+
+            using var document = JsonDocument.Parse(body);
+            var data = GetScheduleMasterData(document.RootElement);
+            if (data.ValueKind != JsonValueKind.Array)
+            {
+                throw new JsonException("Schedule Master returned an unsupported response format.");
+            }
+
+            var options = new JsonSerializerOptions
+            {
+                PropertyNameCaseInsensitive = true,
+                NumberHandling = System.Text.Json.Serialization.JsonNumberHandling.AllowReadingFromString
+            };
+            ScheduleMasterList = (JsonSerializer.Deserialize<List<schedule_master>>(data.GetRawText(), options) ?? new())
+                .Where(schedule => !schedule.isdeleted)
+                .OrderBy(schedule => schedule.schedulename)
+                .ToList();
+            selectedScheduleId = ScheduleMasterList.Any(schedule => schedule.scheduleid == selectedScheduleId)
+                ? selectedScheduleId
+                : ScheduleMasterList.FirstOrDefault()?.scheduleid ?? 0;
+            scheduleMasterLoaded = true;
+        }
+        catch (Exception ex)
+        {
+            ScheduleMasterList = new();
+            selectedScheduleId = 0;
+            scheduleMasterError = ex.Message;
+            Console.Error.WriteLine($"[PharmacyReports] LoadScheduleMaster error: {ex.Message}");
+            ToastService.ShowError($"Unable to load schedule options: {ex.Message}");
+        }
+        finally
+        {
+            isLoadingSchedules = false;
+            StateHasChanged();
+        }
+    }
+
+    private static JsonElement GetScheduleMasterData(JsonElement root)
+    {
+        while (root.ValueKind == JsonValueKind.Object)
+        {
+            var foundData = false;
+            foreach (var property in root.EnumerateObject())
+            {
+                if (!string.Equals(property.Name, "data", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                root = property.Value;
+                foundData = true;
+                break;
+            }
+
+            if (!foundData)
+            {
+                break;
+            }
+        }
+
+        return root;
+    }
+
     private async Task LoadCategories()
     {
         try
@@ -1756,6 +1900,14 @@
         {
             await LoadStockItemMasterAsync();
         }
+        else if (reportKey == "SCHEDULE_REGISTER")
+        {
+            await LoadScheduleMasterAsync();
+            if (selectedScheduleId > 0 && hasPreviewReportRight)
+            {
+                _ = LoadReportPreview();
+            }
+        }
         else if (reportKey != "PURCHASE_REPORT" && reportKey != "ITEM_WISE_STOCK" && reportKey != "ITEM_STOCK_DETAILS" && hasPreviewReportRight)
         {
             _ = LoadReportPreview();
@@ -1802,6 +1954,7 @@
         string fromStr = selectedFromDate.ToString("yyyy-MM-dd");
         string toStr = selectedToDate.ToString("yyyy-MM-dd");
         long whCode = selectedWarehouseCode;
+        long scheduleId = selectedScheduleId;
 
         var list = new List<string>();
         string? apiBase = Configuration["ApiBaseUrl"]?.TrimEnd('/');
@@ -1900,8 +2053,8 @@
 
             case "SCHEDULE_REGISTER":
                 if (!string.IsNullOrEmpty(apiBase))
-                    list.Add($"{apiBase}/api/Report/getschedulereport?scheduleid=6&fromdate={fromStr}&todate={toStr}&warehousecode={whCode}&orientation=portrait");
-                list.Add($"api/Report/getschedulereport?scheduleid=6&fromdate={fromStr}&todate={toStr}&warehousecode={whCode}&orientation=portrait");
+                    list.Add($"{apiBase}/api/Report/getschedulereport?scheduleid={scheduleId}&fromdate={fromStr}&todate={toStr}&warehousecode={whCode}&orientation=portrait");
+                list.Add($"api/Report/getschedulereport?scheduleid={scheduleId}&fromdate={fromStr}&todate={toStr}&warehousecode={whCode}&orientation=portrait");
                 break;
 
             case "SALES_REGISTER":
@@ -2025,6 +2178,11 @@
     private async Task LoadReportPreview()
     {
         if (string.IsNullOrEmpty(selectedReportKey)) return;
+        if (selectedReportKey == "SCHEDULE_REGISTER" && selectedScheduleId <= 0)
+        {
+            ToastService.ShowWarning("Please select a schedule first.");
+            return;
+        }
         if (selectedReportKey == "ITEM_PATIENT_SALES" && (selectedItem == null || selectedItem.itemcode == null))
         {
             ToastService.ShowWarning("Please select a medicine first.");
@@ -2326,6 +2484,11 @@
         if (long.TryParse(e.Value?.ToString(), out var whCode))
         {
             selectedWarehouseCode = whCode;
+            if (selectedReportKey == "SCHEDULE_REGISTER")
+            {
+                hasLoadedReport = false;
+                currentLoadedBase64 = "";
+            }
             if (selectedReportKey == "ITEM_PATIENT_SALES")
             {
                 selectedItem = null;
@@ -2333,6 +2496,17 @@
                 currentLoadedBase64 = "";
                 await LoadStoreItemsAsync();
             }
+        }
+    }
+
+    private void OnScheduleChanged(ChangeEventArgs e)
+    {
+        if (long.TryParse(e.Value?.ToString(), out var scheduleId) &&
+            ScheduleMasterList.Any(schedule => schedule.scheduleid == scheduleId))
+        {
+            selectedScheduleId = scheduleId;
+            hasLoadedReport = false;
+            currentLoadedBase64 = "";
         }
     }
 

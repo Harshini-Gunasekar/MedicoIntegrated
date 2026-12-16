@@ -135,6 +135,7 @@ namespace medico_backend.Model
             public int? wrdcode { get; set; }
             public int? rmtcode { get; set; }
             public int bedcode { get; set; }        // required — must allocate a bed on admission
+            public int? usercode { get; set; }
 
             public bool isinsurancepatient { get; set; } = false;
             public bool isreimbursementpatient { get; set; } = false;

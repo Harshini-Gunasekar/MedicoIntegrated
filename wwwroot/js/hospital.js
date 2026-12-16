@@ -390,21 +390,29 @@ window.focusFirstModalInput = function (containerSelector) {
 };
 
 window.focusCaseSheetTabFirstField = function (tabName) {
+    const normalizedTabName = String(tabName || '').toLowerCase();
     const selectors = {
         symptoms: '.symptoms-tab-form .symptoms-first-field',
         diagnosis: '.diagnosis-table tbody tr[data-diagnosis-sno] .diagnosis-first-field',
         investigation: '.investigation-table tbody tr[data-investigation-sno] .investigation-test-input',
-        prescription: '.prescription-table tbody tr[data-prescription-sno] td.col-category input:not([disabled])'
+        prescription: '.prescription-table tbody tr[data-prescription-sno] td.col-drug input:not([disabled])'
     };
-    const selector = selectors[String(tabName || '').toLowerCase()];
+    const selector = selectors[normalizedTabName];
     if (!selector) return;
 
     let attempts = 0;
     const focusField = function () {
-        const field = document.querySelector(selector);
+        const fields = normalizedTabName === 'prescription'
+            ? Array.from(document.querySelectorAll(selector))
+            : [];
+        const field = normalizedTabName === 'prescription'
+            ? fields.find(input => !input.value.trim()) || fields[fields.length - 1]
+            : document.querySelector(selector);
         if (field && field.offsetWidth > 0 && field.offsetHeight > 0) {
             field.focus();
-            if (field.tagName === 'INPUT' && typeof field.select === 'function') {
+            if (normalizedTabName !== 'prescription' &&
+                field.tagName === 'INPUT' &&
+                typeof field.select === 'function') {
                 field.select();
             }
             return;
@@ -417,13 +425,13 @@ window.focusCaseSheetTabFirstField = function (tabName) {
     window.requestAnimationFrame(focusField);
 };
 
-window.focusLastPrescriptionCategoryInput = function (containerSelector) {
+window.focusLastPrescriptionDrugInput = function (containerSelector) {
     setTimeout(function () {
         const container = document.querySelector(containerSelector || '.prescription-tab-form, .casesheet-modal');
         if (!container) return;
-        const categoryFields = Array.from(container.querySelectorAll('.prescription-table tbody td.col-category input:not([disabled])'));
-        if (categoryFields.length > 0) {
-            categoryFields[categoryFields.length - 1].focus();
+        const drugFields = Array.from(container.querySelectorAll('.prescription-table tbody td.col-drug input:not([disabled])'));
+        if (drugFields.length > 0) {
+            drugFields[drugFields.length - 1].focus();
         }
     }, 150);
 };

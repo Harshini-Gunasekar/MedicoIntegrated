@@ -23,6 +23,8 @@ namespace Booking.Models
     public class HmsBillSummary
     {
         public string? requestguid { get; set; }
+        public string? op_id { get; set; }
+        public string? dept { get; set; }
         public decimal? custid { get; set; }
         public string? custcode { get; set; }
         public Guid? ip_id { get; set; }
@@ -63,6 +65,7 @@ namespace Booking.Models
         public string? op_id { get; set; }
         public string? opvisitid { get; set; }
         public Guid? ip_id { get; set; }
+        public string? dept { get; set; }
         public string? bill_no { get; set; }
         public string? barcode { get; set; }
         public DateTime? bill_date { get; set; }

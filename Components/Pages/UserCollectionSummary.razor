@@ -1,0 +1,795 @@
+@page "/user-collection-summary"
+@rendermode InteractiveServer
+@using System.Net.Http.Headers
+@using System.Text.Json
+@using Booking.Models
+@using Booking.Services
+@using SharedComponents.Rcl.Services
+@using Microsoft.AspNetCore.Components.Server.ProtectedBrowserStorage
+@implements IDisposable
+@inject IHttpClientFactory ClientFactory
+@inject TenantSessionState TenantState
+@inject ProtectedLocalStorage SessionStorage
+@inject ToastService ToastService
+@inject RoleMasterService RoleService
+@inject CounterMasterService CounterMasterService
+
+<PageTitle>User Collection Summary | Medico</PageTitle>
+
+<div class="user-collection-summary-page">
+    @if (!hasViewRight)
+    {
+        <div class="ucs-empty ucs-denied">
+            <i class="bi bi-shield-lock"></i>
+            <h2>Access denied</h2>
+            <p>You do not have permission to view User Collection Summary.</p>
+        </div>
+    }
+    else
+    {
+        <header class="ucs-header">
+            <div class="ucs-heading">
+                <span class="ucs-heading-icon"><i class="bi bi-person-lines-fill"></i></span>
+                <h1>User Collection Summary</h1>
+            </div>
+            <section class="ucs-filters" aria-label="User collection filters">
+                <div class="ucs-filter-field">
+                    <label for="ucs-branch"><i class="bi bi-building"></i> Branch</label>
+                    <select id="ucs-branch" class="form-select" @bind="selectedBhCode" @bind:after="OnBranchChanged" disabled="@isLoading">
+                        <option value="0">All branches</option>
+                        @foreach (var branch in branches)
+                        {
+                            <option value="@branch.bh_code">@branch.name</option>
+                        }
+                    </select>
+                </div>
+                <div class="ucs-filter-field">
+                    <label for="ucs-counter"><i class="bi bi-shop"></i> Counter</label>
+                    <select id="ucs-counter" class="form-select" @bind="selectedCntCode" disabled="@isLoading">
+                        <option value="0">All counters</option>
+                        @foreach (var counter in FilteredCounters)
+                        {
+                            <option value="@((int)counter.cntcode)">@(string.IsNullOrWhiteSpace(counter.name) ? $"Counter {counter.cntcode}" : counter.name)</option>
+                        }
+                    </select>
+                </div>
+                <div class="ucs-filter-field">
+                    <label for="ucs-from"><i class="bi bi-calendar3"></i> From</label>
+                    <input id="ucs-from" type="date" class="form-control" @bind="fromDate" disabled="@isLoading" />
+                </div>
+                <div class="ucs-filter-field">
+                    <label for="ucs-to"><i class="bi bi-calendar3"></i> To</label>
+                    <input id="ucs-to" type="date" class="form-control" @bind="toDate" disabled="@isLoading" />
+                </div>
+                <div class="ucs-filter-actions">
+                    <button type="button" class="ucs-search-button" @onclick="LoadReportAsync" disabled="@isLoading">
+                        @if (isLoading)
+                        {
+                            <span class="spinner-border spinner-border-sm" role="status"></span>
+                            <span>Loading</span>
+                        }
+                        else
+                        {
+                            <i class="bi bi-search"></i>
+                            <span>Search</span>
+                        }
+                    </button>
+                    <button type="button" class="ucs-reset-button" @onclick="ResetFiltersAsync" disabled="@isLoading">
+                        <i class="bi bi-arrow-clockwise"></i><span>Reset</span>
+                    </button>
+                </div>
+            </section>
+        </header>
+
+        <nav class="ucs-report-tabs" aria-label="Collection report type">
+            <button type="button" class="@(reportType == "summary" ? "active" : "")" @onclick='() => ChangeReportTypeAsync("summary")' disabled="@isLoading">
+                <i class="bi bi-bar-chart-line"></i> User Collection Summary
+            </button>
+            <button type="button" class="@(reportType == "shift-summary" ? "active" : "")" @onclick='() => ChangeReportTypeAsync("shift-summary")' disabled="@isLoading">
+                <i class="bi bi-clock-history"></i> User Collection Shift Summary
+            </button>
+        </nav>
+
+        <main class="ucs-content">
+            @if (!string.IsNullOrWhiteSpace(errorMessage))
+            {
+                <div class="ucs-error" role="alert">
+                    <i class="bi bi-exclamation-circle"></i><span>@errorMessage</span>
+                </div>
+            }
+            else if (isLoading && !hasLoadedReport)
+            {
+                <div class="ucs-empty">
+                    <span class="spinner-border text-primary" role="status"></span>
+                    <span>Loading @CurrentReportTitle...</span>
+                </div>
+            }
+            else if (hasLoadedReport)
+            {
+                @if (metrics.Count > 0)
+                {
+                    <section class="ucs-metrics" aria-label="Collection summary totals">
+                        @foreach (var metric in metrics)
+                        {
+                            <article class="ucs-metric-card">
+                                <span><i class="bi bi-wallet2"></i> @metric.Label</span>
+                                <strong>@metric.Value</strong>
+                            </article>
+                        }
+                    </section>
+                }
+
+                @if (reportTables.Count > 0)
+                {
+                    @foreach (var table in reportTables)
+                    {
+                        @ReportTableView(table)
+                    }
+                }
+
+                @if (shiftReports.Count > 0)
+                {
+                    @foreach (var shift in shiftReports)
+                    {
+                        <section class="ucs-shift-card">
+                            <header class="ucs-shift-heading">
+                                <div>
+                                    <span class="ucs-shift-kicker">Shift collection</span>
+                                    <h2><i class="bi bi-clock-history"></i> @shift.Title</h2>
+                                </div>
+                                <span class="ucs-shift-detail-count">@shift.Tables.Count detail table@(shift.Tables.Count == 1 ? "" : "s")</span>
+                            </header>
+
+                            @if (shift.Details.Count > 0)
+                            {
+                                <div class="ucs-shift-meta">
+                                    @foreach (var detail in shift.Details)
+                                    {
+                                        <div class="ucs-shift-meta-item">
+                                            <span>@detail.Label</span>
+                                            <strong>@detail.Value</strong>
+                                        </div>
+                                    }
+                                </div>
+                            }
+
+                            @if (shift.Metrics.Count > 0)
+                            {
+                                <h3 class="ucs-shift-section-title"><i class="bi bi-clipboard-data"></i> Shift Summary</h3>
+                                <section class="ucs-metrics ucs-shift-metrics" aria-label="Shift summary totals">
+                                    @foreach (var metric in shift.Metrics)
+                                    {
+                                        <article class="ucs-metric-card">
+                                            <span><i class="bi bi-wallet2"></i> @metric.Label</span>
+                                            <strong>@metric.Value</strong>
+                                        </article>
+                                    }
+                                </section>
+                            }
+
+                            @foreach (var table in shift.Tables)
+                            {
+                                @ReportTableView(table)
+                            }
+                        </section>
+                    }
+                }
+
+                @if (reportTables.Count == 0 && shiftReports.Count == 0 && metrics.Count == 0)
+                {
+                    <div class="ucs-empty ucs-no-data">
+                        <i class="bi bi-inbox"></i>
+                        <span>No collection data was returned for the selected filters.</span>
+                    </div>
+                }
+            }
+        </main>
+    }
+</div>
+
+@code {
+    private const long UserCollectionSummaryViewRoleId = 1103;
+
+    private string DefaultTenant = "";
+    private string AuthToken = "";
+    private string reportType = "summary";
+    private string errorMessage = "";
+    private bool hasViewRight;
+    private bool isLoading;
+    private bool hasLoadedReport;
+    private int selectedBhCode;
+    private int selectedCntCode;
+    private DateTime fromDate = DateTime.Today;
+    private DateTime toDate = DateTime.Today;
+    private List<Booking.Models.BranchModel> branches = new();
+    private List<Medico_Backend.Model.CounterMasterModel> counters = new();
+    private readonly List<SummaryMetric> metrics = new();
+    private readonly List<ReportTable> reportTables = new();
+    private readonly List<ShiftReport> shiftReports = new();
+
+    private bool IsAdmin => Booking.Helpers.UserPermissionHelper.IsAdmin(null, TenantState);
+    private string CurrentReportTitle => reportType == "shift-summary"
+        ? "User Collection Shift Summary"
+        : "User Collection Summary";
+
+    private IEnumerable<Medico_Backend.Model.CounterMasterModel> FilteredCounters
+    {
+        get
+        {
+            if (selectedBhCode <= 0) return counters;
+            var branchCounters = counters
+                .Where(counter => counter.bhcode == selectedBhCode || counter.bhcode == 0 || counter.bhcode == null)
+                .ToList();
+            return branchCounters.Count > 0 ? branchCounters : counters;
+        }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        RoleService.OnPermissionsChanged += HandlePermissionsChanged;
+        EvaluateRights();
+        if (hasViewRight)
+        {
+            await InitializePageAsync();
+        }
+    }
+
+    public void Dispose()
+    {
+        RoleService.OnPermissionsChanged -= HandlePermissionsChanged;
+    }
+
+    private void EvaluateRights()
+    {
+        if (IsAdmin)
+        {
+            hasViewRight = true;
+            return;
+        }
+
+        if (RoleService.IsPermissionsLoaded)
+        {
+            hasViewRight = RoleService.HasRoleId(UserCollectionSummaryViewRoleId) ||
+                RoleService.HasAction("Billing Portal", "User Collection Summary", "View") ||
+                RoleService.HasRight("Billing Portal", "User Collection Summary");
+            return;
+        }
+
+        hasViewRight = Booking.Helpers.UserPermissionHelper.GetRights(
+            null,
+            TenantState,
+            TenantState?.UserRightsList?.ToList(),
+            "User Collection Summary",
+            "User_Collection_Summary",
+            "UserCollectionSummary").View;
+    }
+
+    private void HandlePermissionsChanged()
+    {
+        _ = InvokeAsync(async () =>
+        {
+            EvaluateRights();
+            if (hasViewRight && !hasLoadedReport)
+            {
+                await InitializePageAsync();
+            }
+            StateHasChanged();
+        });
+    }
+
+    private async Task InitializePageAsync()
+    {
+        if (hasLoadedReport || isLoading) return;
+        await LoadSessionAndTenantAsync();
+        await Task.WhenAll(LoadBranchesAsync(), LoadCountersAsync());
+        await LoadReportAsync();
+    }
+
+    private async Task LoadSessionAndTenantAsync()
+    {
+        var tenantResult = await SessionStorage.GetAsync<string>("tenant_code");
+        DefaultTenant = tenantResult.Success && !string.IsNullOrWhiteSpace(tenantResult.Value)
+            ? tenantResult.Value
+            : TenantState?.TenantCode ?? "0010";
+
+        var tokenResult = await SessionStorage.GetAsync<string>("authToken");
+        if (!tokenResult.Success || string.IsNullOrWhiteSpace(tokenResult.Value))
+        {
+            tokenResult = await SessionStorage.GetAsync<string>("auth_token");
+        }
+        AuthToken = tokenResult.Success ? tokenResult.Value ?? "" : TenantState?.AuthToken ?? "";
+    }
+
+    private async Task LoadBranchesAsync()
+    {
+        try
+        {
+            var client = ClientFactory.CreateClient("LabCareUrl");
+            client.DefaultRequestHeaders.Remove("tenant_code");
+            client.DefaultRequestHeaders.Remove("tenantcode");
+            client.DefaultRequestHeaders.TryAddWithoutValidation("tenant_code", DefaultTenant);
+            client.DefaultRequestHeaders.TryAddWithoutValidation("tenantcode", DefaultTenant);
+            if (!string.IsNullOrWhiteSpace(AuthToken))
+            {
+                client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", AuthToken);
+            }
+
+            using var response = await client.GetAsync("api/Branch/get");
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new HttpRequestException($"Branch list request failed (HTTP {(int)response.StatusCode}).");
+            }
+
+            var json = await response.Content.ReadAsStringAsync();
+            branches = JsonSerializer.Deserialize<List<Booking.Models.BranchModel>>(
+                json,
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true })?
+                .Where(branch => !branch.deleted)
+                .ToList() ?? new();
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[UserCollectionSummary] Branch load failed: {ex.Message}");
+            ToastService.ShowError("Unable to load branches for User Collection Summary.");
+        }
+    }
+
+    private async Task LoadCountersAsync()
+    {
+        try
+        {
+            counters = (await CounterMasterService.GetCountersAsync() ?? new())
+                .Where(counter => !counter.deleted)
+                .ToList();
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[UserCollectionSummary] Counter load failed: {ex.Message}");
+            ToastService.ShowError("Unable to load counters for User Collection Summary.");
+        }
+    }
+
+    private void OnBranchChanged()
+    {
+        if (!FilteredCounters.Any(counter => (int)counter.cntcode == selectedCntCode))
+        {
+            selectedCntCode = 0;
+        }
+    }
+
+    private Task ChangeReportTypeAsync(string nextReportType)
+    {
+        if (nextReportType == reportType) return Task.CompletedTask;
+        reportType = nextReportType;
+        return LoadReportAsync();
+    }
+
+    private async Task ResetFiltersAsync()
+    {
+        fromDate = DateTime.Today;
+        toDate = DateTime.Today;
+        selectedBhCode = 0;
+        selectedCntCode = 0;
+        await LoadReportAsync();
+    }
+
+    private async Task LoadReportAsync()
+    {
+        if (!hasViewRight || isLoading) return;
+        if (fromDate.Date > toDate.Date)
+        {
+            errorMessage = "From date cannot be after To date.";
+            ToastService.ShowError(errorMessage);
+            return;
+        }
+
+        isLoading = true;
+        hasLoadedReport = false;
+        errorMessage = "";
+        metrics.Clear();
+        reportTables.Clear();
+        shiftReports.Clear();
+        StateHasChanged();
+
+        try
+        {
+            var client = ClientFactory.CreateClient("Medico");
+            client.DefaultRequestHeaders.Remove("tenant_code");
+            client.DefaultRequestHeaders.Remove("tenantcode");
+            client.DefaultRequestHeaders.TryAddWithoutValidation("tenant_code", DefaultTenant);
+            client.DefaultRequestHeaders.TryAddWithoutValidation("tenantcode", DefaultTenant);
+            if (!string.IsNullOrWhiteSpace(AuthToken))
+            {
+                client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", AuthToken);
+            }
+
+            var query = new List<string>
+            {
+                $"fromdate={fromDate:yyyy-MM-dd}",
+                $"todate={toDate:yyyy-MM-dd}"
+            };
+            if (selectedBhCode > 0) query.Add($"bhcode={selectedBhCode}");
+            if (selectedCntCode > 0) query.Add($"cntcode={selectedCntCode}");
+            var endpoint = reportType == "shift-summary"
+                ? "api/UserCollectionSummary/shift-summary"
+                : "api/UserCollectionSummary/summary";
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            using var response = await client.GetAsync($"{endpoint}?{string.Join("&", query)}", timeout.Token);
+            var responseBody = await response.Content.ReadAsStringAsync();
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new HttpRequestException(
+                    $"{CurrentReportTitle} request failed (HTTP {(int)response.StatusCode}): {responseBody}");
+            }
+
+            PopulateReportData(responseBody);
+            hasLoadedReport = true;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[UserCollectionSummary] {CurrentReportTitle} load failed: {ex}");
+            errorMessage = $"{CurrentReportTitle} could not be loaded: {ex.Message}";
+            ToastService.ShowError(errorMessage);
+        }
+        finally
+        {
+            isLoading = false;
+            StateHasChanged();
+        }
+    }
+
+    private void PopulateReportData(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        var root = UnwrapResponse(document.RootElement);
+
+        if (root.ValueKind == JsonValueKind.Array)
+        {
+            AddRows(root, CurrentReportTitle);
+            return;
+        }
+
+        if (root.ValueKind != JsonValueKind.Object)
+        {
+            throw new JsonException("The collection endpoint returned an unsupported response format.");
+        }
+
+        var metricSource = FindMetricObject(root) ?? root;
+        AddMetrics(metricSource);
+        var hasShifts = false;
+        if (TryGetPropertyIgnoreCase(root, "shifts", out var shiftArray) &&
+            shiftArray.ValueKind == JsonValueKind.Array)
+        {
+            var shiftNumber = 0;
+            foreach (var shift in shiftArray.EnumerateArray())
+            {
+                if (shift.ValueKind == JsonValueKind.Object)
+                {
+                    shiftReports.Add(CreateShiftReport(shift, ++shiftNumber));
+                }
+            }
+            hasShifts = true;
+        }
+
+        var namedTables = new[]
+        {
+            ("paymode_wise", "User Collection Summary"),
+            ("bill_details", "Bill Details"),
+            ("cash_details", "Cash Details")
+        };
+        var hasNamedTables = false;
+        foreach (var (propertyName, title) in namedTables)
+        {
+            if (TryGetPropertyIgnoreCase(root, propertyName, out var tableRows) &&
+                tableRows.ValueKind == JsonValueKind.Array)
+            {
+                AddRows(tableRows, title);
+                hasNamedTables = true;
+            }
+        }
+
+        if (!hasNamedTables && !hasShifts)
+        {
+            var rowSource = FindRowArray(root);
+            if (rowSource.HasValue)
+            {
+                AddRows(rowSource.Value, CurrentReportTitle);
+            }
+        }
+    }
+
+    private static JsonElement UnwrapResponse(JsonElement root)
+    {
+        for (var depth = 0; depth < 5 && root.ValueKind == JsonValueKind.Object; depth++)
+        {
+            JsonElement nested = default;
+            var found = false;
+            foreach (var name in new[] { "data", "result", "value" })
+            {
+                if (TryGetPropertyIgnoreCase(root, name, out nested) &&
+                    nested.ValueKind is JsonValueKind.Object or JsonValueKind.Array)
+                {
+                    found = true;
+                    break;
+                }
+            }
+
+            if (!found) break;
+            root = nested;
+        }
+
+        if (root.ValueKind == JsonValueKind.String)
+        {
+            var innerJson = root.GetString();
+            if (!string.IsNullOrWhiteSpace(innerJson) &&
+                (innerJson.TrimStart().StartsWith("{", StringComparison.Ordinal) ||
+                 innerJson.TrimStart().StartsWith("[", StringComparison.Ordinal)))
+            {
+                using var innerDocument = JsonDocument.Parse(innerJson);
+                root = innerDocument.RootElement.Clone();
+            }
+        }
+
+        return root;
+    }
+
+    private void AddMetrics(JsonElement source) => metrics.AddRange(CreateMetrics(source));
+
+    private static List<SummaryMetric> CreateMetrics(JsonElement source)
+    {
+        var result = new List<SummaryMetric>();
+        if (source.ValueKind != JsonValueKind.Object) return result;
+        foreach (var property in source.EnumerateObject())
+        {
+            if (property.Value.ValueKind is not (JsonValueKind.String or JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False))
+            {
+                continue;
+            }
+
+            if (property.Name.Equals("success", StringComparison.OrdinalIgnoreCase) ||
+                property.Name.Equals("status", StringComparison.OrdinalIgnoreCase) ||
+                property.Name.Equals("message", StringComparison.OrdinalIgnoreCase) ||
+                property.Name.Equals("error", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            result.Add(new SummaryMetric(FormatLabel(property.Name), FormatJsonValue(property.Value)));
+        }
+        return result;
+    }
+
+    private static JsonElement? FindMetricObject(JsonElement root)
+    {
+        foreach (var name in new[] { "totals", "summary", "overall", "collection_summary", "user_summary" })
+        {
+            if (TryGetPropertyIgnoreCase(root, name, out var value) && value.ValueKind == JsonValueKind.Object)
+            {
+                return value;
+            }
+        }
+        return null;
+    }
+
+    private static JsonElement? FindRowArray(JsonElement root)
+    {
+        foreach (var name in new[] { "rows", "records", "users", "usercollections", "user_collection_summary", "details", "items", "collections" })
+        {
+            if (TryGetPropertyIgnoreCase(root, name, out var value) && value.ValueKind == JsonValueKind.Array)
+            {
+                return value;
+            }
+        }
+
+        foreach (var property in root.EnumerateObject())
+        {
+            if (property.Value.ValueKind == JsonValueKind.Array)
+            {
+                return property.Value;
+            }
+        }
+        return null;
+    }
+
+    private void AddRows(JsonElement source, string title)
+    {
+        var table = CreateReportTable(source, title);
+        if (table != null)
+        {
+            reportTables.Add(table);
+        }
+    }
+
+    private static ReportTable? CreateReportTable(JsonElement source, string title)
+    {
+        var tableRows = new List<JsonElement>();
+        var tableColumns = new List<string>();
+        foreach (var item in source.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object) continue;
+            tableRows.Add(item.Clone());
+            foreach (var property in item.EnumerateObject())
+            {
+                if (!tableColumns.Contains(property.Name, StringComparer.OrdinalIgnoreCase))
+                {
+                    tableColumns.Add(property.Name);
+                }
+            }
+        }
+
+        if (tableRows.Count > 0 && tableColumns.Count > 0)
+        {
+            return new ReportTable(title, tableRows, tableColumns);
+        }
+        return null;
+    }
+
+    private static ShiftReport CreateShiftReport(JsonElement shift, int fallbackNumber)
+    {
+        var details = shift.EnumerateObject()
+            .Where(property => property.Value.ValueKind is JsonValueKind.String or JsonValueKind.Number or
+                JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null)
+            .Select(property => new SummaryMetric(FormatLabel(property.Name), FormatJsonValue(property.Value)))
+            .ToList();
+        var shiftNumber = GetPropertyText(shift, "shiftsno");
+        if (string.IsNullOrWhiteSpace(shiftNumber))
+        {
+            shiftNumber = fallbackNumber.ToString();
+        }
+        var counterName = GetPropertyText(shift, "counter_name");
+        var title = string.IsNullOrWhiteSpace(counterName)
+            ? $"Shift {shiftNumber}"
+            : $"Shift {shiftNumber} - {counterName}";
+
+        var summary = FindMetricObject(shift);
+        var shiftMetrics = summary.HasValue ? CreateMetrics(summary.Value) : new List<SummaryMetric>();
+        var shiftTables = new List<ReportTable>();
+        foreach (var (propertyName, tableTitle) in new[]
+        {
+            ("paymode_wise", "Paymode-wise Collection"),
+            ("bill_details", "Bill Details"),
+            ("cash_details", "Cash Details")
+        })
+        {
+            if (TryGetPropertyIgnoreCase(shift, propertyName, out var tableRows) &&
+                tableRows.ValueKind == JsonValueKind.Array)
+            {
+                var table = CreateReportTable(tableRows, tableTitle);
+                if (table != null)
+                {
+                    shiftTables.Add(table);
+                }
+            }
+        }
+
+        return new ShiftReport(title, details, shiftMetrics, shiftTables);
+    }
+
+    private static string GetPropertyText(JsonElement element, string propertyName)
+    {
+        if (!TryGetPropertyIgnoreCase(element, propertyName, out var value) ||
+            value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
+        {
+            return "";
+        }
+
+        return FormatJsonValue(value);
+    }
+
+    private RenderFragment ReportTableView(ReportTable table) => @<section class="ucs-table-card">
+        <div class="ucs-table-heading">
+            <h2><i class="bi bi-table"></i> @table.Title</h2>
+            <span>@table.Rows.Count record@(table.Rows.Count == 1 ? "" : "s")</span>
+        </div>
+        <div class="ucs-table-scroll">
+            <table>
+                <thead>
+                    <tr>
+                        @foreach (var column in table.Columns)
+                        {
+                            <th>@FormatLabel(column)</th>
+                        }
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var row in table.Rows)
+                    {
+                        <tr>
+                            @foreach (var column in table.Columns)
+                            {
+                                <td>@GetCellValue(row, column)</td>
+                            }
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </section>;
+
+    private static bool TryGetPropertyIgnoreCase(JsonElement element, string name, out JsonElement value)
+    {
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var property in element.EnumerateObject())
+            {
+                if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    value = property.Value;
+                    return true;
+                }
+            }
+        }
+        value = default;
+        return false;
+    }
+
+    private static string GetCellValue(JsonElement row, string column)
+    {
+        if (!TryGetPropertyIgnoreCase(row, column, out var value))
+        {
+            return "-";
+        }
+
+        if (value.ValueKind == JsonValueKind.Array)
+        {
+            return FormatNestedRows(value);
+        }
+
+        return FormatJsonValue(value);
+    }
+
+    private static string FormatNestedRows(JsonElement value)
+    {
+        var entries = new List<string>();
+        foreach (var item in value.EnumerateArray())
+        {
+            if (item.ValueKind != JsonValueKind.Object) continue;
+
+            var label = TryGetPropertyIgnoreCase(item, "paymode", out var paymode)
+                ? FormatJsonValue(paymode)
+                : TryGetPropertyIgnoreCase(item, "name", out var name)
+                    ? FormatJsonValue(name)
+                    : "Detail";
+            var amount = TryGetPropertyIgnoreCase(item, "amount", out var amountValue)
+                ? FormatJsonValue(amountValue)
+                : "";
+            var count = TryGetPropertyIgnoreCase(item, "count", out var countValue)
+                ? FormatJsonValue(countValue)
+                : "";
+
+            var detail = string.IsNullOrWhiteSpace(amount) ? label : $"{label}: {amount}";
+            if (!string.IsNullOrWhiteSpace(count))
+            {
+                detail += $" ({count})";
+            }
+            entries.Add(detail);
+        }
+
+        return entries.Count > 0 ? string.Join(" | ", entries) : "-";
+    }
+
+    private static string FormatJsonValue(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.String => value.GetString() ?? "-",
+        JsonValueKind.Null or JsonValueKind.Undefined => "-",
+        JsonValueKind.True => "Yes",
+        JsonValueKind.False => "No",
+        JsonValueKind.Object or JsonValueKind.Array => value.GetRawText(),
+        _ => value.ToString()
+    };
+
+    private static string FormatLabel(string value)
+    {
+        var words = value.Replace("_", " ", StringComparison.Ordinal)
+            .Replace("-", " ", StringComparison.Ordinal);
+        return words.Length == 0 ? words : char.ToUpperInvariant(words[0]) + words.Substring(1);
+    }
+
+    private sealed record ReportTable(string Title, List<JsonElement> Rows, List<string> Columns);
+    private sealed record ShiftReport(
+        string Title,
+        List<SummaryMetric> Details,
+        List<SummaryMetric> Metrics,
+        List<ReportTable> Tables);
+    private sealed record SummaryMetric(string Label, string Value);
+}

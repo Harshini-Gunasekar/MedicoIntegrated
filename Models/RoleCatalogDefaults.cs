@@ -454,6 +454,9 @@ namespace Booking.Models
             new RolePermissionItem { Role_id = 1100, Main_module = "Inventory", Sub_module = "Schedule Master", Module = "Create", Product_id = "MEDICO_APP" },
             new RolePermissionItem { Role_id = 1101, Main_module = "Inventory", Sub_module = "Schedule Master", Module = "Edit", Product_id = "MEDICO_APP" },
             new RolePermissionItem { Role_id = 1102, Main_module = "Inventory", Sub_module = "Schedule Master", Module = "Delete", Product_id = "MEDICO_APP" },
+
+            // Billing Portal - User Collection Summary
+            new RolePermissionItem { Role_id = 1103, Main_module = "Billing Portal", Sub_module = "User Collection Summary", Module = "View", Product_id = "MEDICO_APP" },
         };
     }
 }

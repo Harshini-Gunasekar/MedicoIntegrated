@@ -1653,6 +1653,7 @@ else
 
     private static List<SharedComponents.Rcl.Models.CustomerModel>? _cachedCustomers;
     private static DateTime _lastCustomerCacheTime = DateTime.MinValue;
+    private static string? _cachedCustomersTenantCode;
 
     private static bool IsAdminRole(string? role)
     {
@@ -1871,6 +1872,8 @@ else
 
     protected override async Task OnInitializedAsync()
     {
+        TenantCode = TenantState?.TenantCode?.Trim() ?? "";
+
         if (TenantState?.UserCode > 0)
         {
             currentUserCode = TenantState.UserCode;
@@ -1883,9 +1886,11 @@ else
         await InitializePermissionsAsync();
         RoleService.OnPermissionsChanged += OnPermissionsChangedHandler;
 
-        if (_cachedCustomers != null && _cachedCustomers.Any())
+        if (!string.IsNullOrWhiteSpace(TenantCode) &&
+            string.Equals(_cachedCustomersTenantCode, TenantCode, StringComparison.OrdinalIgnoreCase) &&
+            _cachedCustomers != null && _cachedCustomers.Any())
         {
-            customersList = _cachedCustomers;
+            customersList = _cachedCustomers.Where(IsCurrentTenantCustomer).ToList();
             UpdateFilteredPatients();
         }
 
@@ -1902,7 +1907,18 @@ else
             try
             {
                 var tenantCodeResult = await _sessionStorage.GetAsync<string>("tenant_code");
-                TenantCode = tenantCodeResult.Success ? tenantCodeResult.Value ?? "" : "";
+                var previousTenantCode = TenantCode;
+                TenantCode = (tenantCodeResult.Success ? tenantCodeResult.Value : null)?.Trim() ?? "";
+                if (string.IsNullOrWhiteSpace(TenantCode))
+                {
+                    TenantCode = TenantState?.TenantCode?.Trim() ?? "";
+                }
+
+                if (!string.Equals(previousTenantCode, TenantCode, StringComparison.OrdinalIgnoreCase))
+                {
+                    customersList.Clear();
+                    filteredPatientsForDropdown.Clear();
+                }
 
                 var tokenResult = await _sessionStorage.GetAsync<string>("authToken");
                 AuthToken = tokenResult.Success ? tokenResult.Value ?? "" : "";
@@ -1942,9 +1958,18 @@ else
 
     private async Task LoadCustomersAsync(bool forceRefresh = false)
     {
-        if (!forceRefresh && _cachedCustomers != null && _cachedCustomers.Any() && (DateTime.UtcNow - _lastCustomerCacheTime).TotalMinutes < 15)
+        if (string.IsNullOrWhiteSpace(TenantCode))
         {
-            customersList = _cachedCustomers;
+            ToastService.ShowError("Unable to determine the current tenant. Patient list could not be loaded.");
+            return;
+        }
+
+        if (!forceRefresh &&
+            string.Equals(_cachedCustomersTenantCode, TenantCode, StringComparison.OrdinalIgnoreCase) &&
+            _cachedCustomers != null && _cachedCustomers.Any() &&
+            (DateTime.UtcNow - _lastCustomerCacheTime).TotalMinutes < 15)
+        {
+            customersList = _cachedCustomers.Where(IsCurrentTenantCustomer).ToList();
             UpdateFilteredPatients();
             return;
         }
@@ -1962,20 +1987,16 @@ else
                 client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", AuthToken);
             }
 
-            LabSettingModel? setting = null;
-            try { setting = await LabSettingService.GetLabSettingAsync(); } catch { }
-
-            string endpoint = (setting?.show_all_customers ?? true)
-                ? "api/Customer/partition?pagenumber=1&pagesize=1000"
-                : "api/customer/getcus";
-
-            var response = await client.GetAsync(endpoint);
+            var response = await client.GetAsync("api/customer/getcus");
             if (response.IsSuccessStatusCode)
             {
                 var json = await response.Content.ReadAsStringAsync();
-                var list = JsonConvert.DeserializeObject<List<SharedComponents.Rcl.Models.CustomerModel>>(json) ?? new();
+                var list = (JsonConvert.DeserializeObject<List<SharedComponents.Rcl.Models.CustomerModel>>(json) ?? new())
+                    .Where(IsCurrentTenantCustomer)
+                    .ToList();
                 customersList = list;
                 _cachedCustomers = list;
+                _cachedCustomersTenantCode = TenantCode;
                 _lastCustomerCacheTime = DateTime.UtcNow;
                 UpdateFilteredPatients();
                 await InvokeAsync(StateHasChanged);
@@ -1985,6 +2006,12 @@ else
         {
             Console.WriteLine($"Error loading customers: {ex.Message}");
         }
+    }
+
+    private bool IsCurrentTenantCustomer(SharedComponents.Rcl.Models.CustomerModel customer)
+    {
+        return !string.IsNullOrWhiteSpace(TenantCode) &&
+               string.Equals(customer.tenant_code?.Trim(), TenantCode, StringComparison.OrdinalIgnoreCase);
     }
 
     private async Task LoadDataAsync()
@@ -2173,6 +2200,13 @@ else
 
         try
         {
+            var userCode = await ResolveCurrentUserCodeAsync();
+            if (userCode <= 0)
+            {
+                ToastService.ShowError("Unable to determine the logged-in user code.");
+                return;
+            }
+            admitRequest.usercode = userCode;
             await _sessionStorage.SetAsync("DraftAdmission", admitRequest);
             Navigation.NavigateTo("/booking/available-beds");
         }
@@ -2212,6 +2246,14 @@ else
 
         try
         {
+            var userCode = await ResolveCurrentUserCodeAsync();
+            if (userCode <= 0)
+            {
+                ToastService.ShowError("Unable to determine the logged-in user code.");
+                return;
+            }
+            admitRequest.usercode = userCode;
+
             var payloadJson = Newtonsoft.Json.JsonConvert.SerializeObject(admitRequest, Newtonsoft.Json.Formatting.Indented);
             Console.WriteLine("--- SENDING IP REGISTRATION PAYLOAD TO BACKEND DATABASE ---");
             Console.WriteLine(payloadJson);
@@ -2239,6 +2281,28 @@ else
         {
             ToastService.ShowError($"Error admitting patient: {ex.Message}");
         }
+    }
+
+    private async Task<int> ResolveCurrentUserCodeAsync()
+    {
+        if (TenantState?.UserCode > 0)
+        {
+            currentUserCode = TenantState.UserCode;
+        }
+        else if (TenantState?.UserData?.UserCode is > 0)
+        {
+            currentUserCode = TenantState.UserData.UserCode.Value;
+        }
+        else if (currentUserCode <= 0)
+        {
+            var userResult = await _sessionStorage.GetAsync<SharedComponents.Rcl.Models.UserDetailsModel>("UserDetails");
+            if (userResult.Success && userResult.Value?.UserCode is > 0)
+            {
+                currentUserCode = userResult.Value.UserCode.Value;
+            }
+        }
+
+        return currentUserCode;
     }
 
     private bool showUnbilledDischargePrompt = false;
@@ -2787,10 +2851,11 @@ else
             {
                 var json = await response.Content.ReadAsStringAsync(token);
                 var results = JsonConvert.DeserializeObject<List<SharedComponents.Rcl.Models.CustomerModel>>(json);
-                if (results != null && results.Any())
+                var tenantResults = results?.Where(IsCurrentTenantCustomer).ToList();
+                if (tenantResults != null && tenantResults.Any())
                 {
                     bool addedAny = false;
-                    foreach (var item in results)
+                    foreach (var item in tenantResults)
                     {
                         if (!customersList.Any(c => c.custid == item.custid))
                         {

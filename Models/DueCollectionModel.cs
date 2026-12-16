@@ -228,6 +228,8 @@ namespace medico_backend.Model
         public string requestguid { get; set; } = string.Empty;
         public double advance_to_use { get; set; } = 0;
         public double cash_collected { get; set; } = 0;
+        public double discount_amount { get; set; } = 0;
+        public double? concession { get; set; }
         public string collection_type { get; set; } = "CASH";
         public string? reference_no { get; set; }
         public string? bank_name { get; set; }
@@ -268,6 +270,8 @@ namespace medico_backend.Model
         public string requestguid { get; set; } = string.Empty;
         public double advance_to_use { get; set; } = 0;
         public double cash_collected { get; set; } = 0;
+        public double discount_amount { get; set; } = 0;
+        public double? concession { get; set; }
         public string? collection_type { get; set; }
         public string? reference_no { get; set; }
         public string? bank_name { get; set; }

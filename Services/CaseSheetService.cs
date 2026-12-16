@@ -1120,6 +1120,96 @@ namespace Booking.Services
             }
         }
 
+        public async Task<List<OpCaseSheetDoctorNoteModel>> GetDoctorNotesAsync(
+            Guid? opId,
+            Guid? ipId,
+            decimal custId,
+            int dcode)
+        {
+            var query = string.Join("&", new[]
+            {
+                $"op_id={Uri.EscapeDataString(opId?.ToString() ?? string.Empty)}",
+                $"ip_id={Uri.EscapeDataString(ipId?.ToString() ?? string.Empty)}",
+                $"custid={Uri.EscapeDataString(custId.ToString(System.Globalization.CultureInfo.InvariantCulture))}",
+                $"dcode={dcode.ToString(System.Globalization.CultureInfo.InvariantCulture)}"
+            });
+
+            using var response = await GetClient().GetAsync($"api/CaseSheet/doctor-notes/list?{query}");
+            var responseBody = await response.Content.ReadAsStringAsync();
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new HttpRequestException(
+                    $"Unable to load doctor notes ({(int)response.StatusCode}): {responseBody}",
+                    null,
+                    response.StatusCode);
+            }
+
+            return System.Text.Json.JsonSerializer.Deserialize<List<OpCaseSheetDoctorNoteModel>>(
+                       responseBody,
+                       new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true })
+                   ?? throw new InvalidDataException("The doctor notes response was empty.");
+        }
+
+        public async Task<OpCaseSheetDoctorNoteModel> GetDoctorNoteAsync(Guid noteId)
+        {
+            if (noteId == Guid.Empty)
+            {
+                throw new ArgumentException("A valid doctor note ID is required.", nameof(noteId));
+            }
+
+            using var response = await GetClient().GetAsync($"api/CaseSheet/doctor-notes/{Uri.EscapeDataString(noteId.ToString())}");
+            var responseBody = await response.Content.ReadAsStringAsync();
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new HttpRequestException(
+                    $"Unable to load doctor note ({(int)response.StatusCode}): {responseBody}",
+                    null,
+                    response.StatusCode);
+            }
+
+            return System.Text.Json.JsonSerializer.Deserialize<OpCaseSheetDoctorNoteModel>(
+                       responseBody,
+                       new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true })
+                   ?? throw new InvalidDataException("The doctor note response was empty.");
+        }
+
+        public async Task SaveDoctorNoteAsync(SaveDoctorNoteRequest request)
+        {
+            using var response = await GetClient().PostAsJsonAsync("api/CaseSheet/doctor-notes/save", request);
+            var responseBody = await response.Content.ReadAsStringAsync();
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new HttpRequestException(
+                    $"Unable to save doctor note ({(int)response.StatusCode}): {responseBody}",
+                    null,
+                    response.StatusCode);
+            }
+        }
+
+        public async Task DeleteDoctorNoteAsync(Guid noteId, int userCode)
+        {
+            if (noteId == Guid.Empty)
+            {
+                throw new ArgumentException("A valid doctor note ID is required.", nameof(noteId));
+            }
+
+            if (userCode <= 0)
+            {
+                throw new ArgumentOutOfRangeException(nameof(userCode), "A valid user code is required.");
+            }
+
+            var url = $"api/CaseSheet/doctor-notes/delete?note_id={Uri.EscapeDataString(noteId.ToString())}&usercode={userCode.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+            using var response = await GetClient().PostAsync(url, content: null);
+            var responseBody = await response.Content.ReadAsStringAsync();
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new HttpRequestException(
+                    $"Unable to delete doctor note ({(int)response.StatusCode}): {responseBody}",
+                    null,
+                    response.StatusCode);
+            }
+        }
+
         public async Task<bool> UpdateInvestigationResultAsync(UpdateInvestigationResultRequest request)
         {
             try

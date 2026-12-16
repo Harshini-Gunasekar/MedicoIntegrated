@@ -1200,8 +1200,11 @@ namespace Booking.Services
                 var effectiveAuth = !string.IsNullOrWhiteSpace(authToken) ? authToken : _session?.AuthToken;
                 var client = GetClient(effectiveTenant);
 
-                var jsonPayload = System.Text.Json.JsonSerializer.Serialize(request);
-                Console.WriteLine($"[AutoBillOpAsync] POST api/HmsBilling/auto-bill-op | Tenant: {effectiveTenant} | Payload: {jsonPayload}");
+                var jsonPayload = System.Text.Json.JsonSerializer.Serialize(
+                    request,
+                    new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+                Console.WriteLine(
+                    $"[AutoBillOpAsync] POST api/HmsBilling/auto-bill-op | Tenant: {effectiveTenant} | Payload:{Environment.NewLine}{jsonPayload}");
 
                 using var reqMsg = new HttpRequestMessage(HttpMethod.Post, "api/HmsBilling/auto-bill-op");
                 reqMsg.Content = new StringContent(jsonPayload, System.Text.Encoding.UTF8, "application/json");

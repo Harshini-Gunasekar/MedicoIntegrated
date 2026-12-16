@@ -172,10 +172,12 @@ namespace LabCare.Services
         {
             try
             {
+                var safeUser = Newtonsoft.Json.Linq.JObject.FromObject(user);
+                safeUser["password"] = "[REDACTED]";
                 var payloadObject = new
                 {
                     Action = actionName,
-                    User = user,
+                    User = safeUser,
                     Branches = branches ?? new List<UserBranchMaster>(),
                     UserImage = userImageFileName,
                     SignatureImage = signatureImageFileName

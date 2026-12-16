@@ -574,9 +574,9 @@
                                 <th class="col-referred">REFERRED BY</th>
                                 <th class="col-balance text-end">TOTAL AMOUNT</th>
                                 <th class="col-curr-bal text-end">BALANCE</th>
+                                <th class="col-concession text-center">CONCESSION</th>
                                 <th class="col-paymode text-center">PAY MODE</th>
                                 <th class="col-collected text-center">COLLECTED</th>
-                                <th class="col-concession text-center">CONCESSION</th>
                             </tr>
                         </thead>
                         <tbody>
@@ -631,14 +631,19 @@
                                             @bill.total_bill_amount.ToString("N2")
                                         </td>
                                         <td class="col-curr-bal text-end font-bold text-danger">
-                                            @if (previewResponses.TryGetValue(guid, out var p))
-                                            {
-                                                @p.due_after.ToString("N2")
-                                            }
-                                            else
-                                            {
-                                                @bill.due_amount.ToString("N2")
-                                            }
+                                            @GetDueAfter(bill).ToString("N2")
+                                        </td>
+                                        <td class="col-concession">
+                                            <input @key="@($"concession_{guid}")" id="@($"concession_{guid}")"
+                                                   type="text" inputmode="decimal" class="row-input text-end"
+                                                   @bind="concessionAmounts[guid]"
+                                                   @bind:event="oninput"
+                                                   @bind:after="() => OnConcessionAmountChanged(guid)"
+                                                   @onclick="() => EnsureBillSelected(bill)"
+                                                   @onfocus="() => EnsureBillSelected(bill)"
+                                                   disabled="@(!canCreateDueCollection)"
+                                                   readonly="@(!canCreateDueCollection)"
+                                                   title="@(!canCreateDueCollection ? "View-only: Cannot edit concession amount" : "Enter concession amount")" />
                                         </td>
                                         <td class="col-paymode">
                                             <select @key="@($"paymode_{guid}")" class="row-select"
@@ -675,17 +680,6 @@
                                                    disabled="@(!canCreateDueCollection)"
                                                    readonly="@(!canCreateDueCollection)"
                                                    title="@(!canCreateDueCollection ? "View-only: Cannot edit collection amount" : "Enter collected amount")" />
-                                        </td>
-                                        <td class="col-concession">
-                                            <input @key="@($"concession_{guid}")" id="@($"concession_{guid}")"
-                                                   type="text" inputmode="decimal" class="row-input text-end"
-                                                   @bind="concessionAmounts[guid]"
-                                                   @bind:event="oninput"
-                                                   @onclick="() => EnsureBillSelected(bill)"
-                                                   @onfocus="() => EnsureBillSelected(bill)"
-                                                   disabled="@(!canCreateDueCollection)"
-                                                   readonly="@(!canCreateDueCollection)"
-                                                   title="@(!canCreateDueCollection ? "View-only: Cannot edit concession amount" : "Enter concession amount")" />
                                         </td>
                                     </tr>
                                 }
@@ -1617,8 +1611,10 @@
                     if (remainingAdvance <= 0) break;
 
                     var guid = bill.requestguid ?? "";
-                    double due = bill.due_amount;
-                    double useAmount = Math.Min(due, remainingAdvance);
+                    double currentDue = bill.due_amount;
+                    double dueAfterConcession = Math.Max(0, currentDue - GetConcessionAmount(guid));
+                    if (dueAfterConcession <= 0) continue;
+                    double useAmount = Math.Min(dueAfterConcession, remainingAdvance);
 
                     // Add to selection
                     var req = new HmsDueCollectionRequest
@@ -1627,6 +1623,7 @@
                         collection_type = "ADVANCE",
                         cash_collected  = 0,
                         advance_to_use  = useAmount,
+                        concession      = GetConcessionAmount(guid),
                         usercode        = UserCode,
                         cntcode         = CounterCodeVal,
                         enteredbhcode   = bill.enteredbhcode ?? BranchCodeVal
@@ -1651,11 +1648,11 @@
                         dcode = bill.dcode,
                         total_bill_amount = bill.total_bill_amount,
                         previous_paid = bill.paid_amount,
-                        current_due = due,
+                        current_due = currentDue,
                         advance_available = remainingAdvance,
                         advance_to_use = useAmount,
                         amount_to_collect = 0,
-                        due_after = Math.Max(0, due - useAmount)
+                        due_after = CalculateDueAfter(guid, currentDue, useAmount, 0)
                     };
                     previewResponses[guid] = preview;
 
@@ -1742,7 +1739,10 @@
         if (payMode == "ADVANCE")
         {
             var selectedGuids = selectedBills.Keys.ToHashSet();
-            advanceAmountToUse = Math.Min(TotalAdvanceAvailable, dueBills.Where(b => b.requestguid != null && selectedGuids.Contains(b.requestguid)).Sum(b => b.due_amount));
+            advanceAmountToUse = Math.Min(
+                TotalAdvanceAvailable,
+                dueBills.Where(b => b.requestguid != null && selectedGuids.Contains(b.requestguid))
+                    .Sum(b => Math.Max(0, b.due_amount - GetConcessionAmount(b))));
             AllocateAdvanceAmount();
         }
         else
@@ -1769,7 +1769,7 @@
 
             previewResponses.TryGetValue(guid, out var p);
 
-            double billCap = Math.Max(0, bill.due_amount);
+            double billCap = Math.Max(0, bill.due_amount - GetConcessionAmount(guid));
 
             double allocate;
             if (remaining <= 0)
@@ -1789,12 +1789,13 @@
 
             req.advance_to_use = allocate;
             req.cash_collected = 0;
+            req.concession = GetConcessionAmount(guid);
 
             if (p != null)
             {
                 p.advance_to_use = allocate;
                 p.amount_to_collect = 0;
-                p.due_after = Math.Max(0, p.current_due - allocate);
+                p.due_after = CalculateDueAfter(guid, p.current_due, allocate, 0);
             }
         }
         StateHasChanged();
@@ -1916,6 +1917,7 @@
             collection_type = effectiveMode,
             cash_collected  = bill.due_amount,
             advance_to_use  = 0,
+            concession      = GetConcessionAmount(guid),
             usercode        = UserCode,
             cntcode         = CounterCodeVal,
             enteredbhcode   = bill.enteredbhcode ?? BranchCodeVal
@@ -1929,7 +1931,7 @@
         if (preview != null)
         {
             preview.current_due = bill.due_amount;
-            preview.due_after = Math.Max(0, preview.current_due - preview.advance_to_use - preview.amount_to_collect);
+            preview.due_after = CalculateDueAfter(guid, preview.current_due, preview.advance_to_use, preview.amount_to_collect);
             previewResponses[guid] = preview;
             req.advance_to_use  = preview.advance_to_use;
             req.cash_collected  = preview.amount_to_collect;
@@ -1971,16 +1973,12 @@
             req.collection_type = mode;
         }
 
-        if (string.IsNullOrWhiteSpace(payMode) && !string.IsNullOrWhiteSpace(mode))
-        {
-            payMode = mode;
-        }
     }
 
     private double GetCollectedAmount(HmsAllDueBillRow bill)
     {
         var guid = bill.requestguid ?? "";
-        if (payMode == "ADVANCE")
+        if (string.Equals(GetBillPayMode(guid), "ADVANCE", StringComparison.OrdinalIgnoreCase))
         {
             if (selectedBills.TryGetValue(guid, out var req))
             {
@@ -1993,18 +1991,69 @@
     private double GetConcessionAmount(HmsAllDueBillRow bill)
     {
         var guid = bill.requestguid ?? "";
-        if (concessionAmounts.TryGetValue(guid, out var val))
+        return GetConcessionAmount(guid);
+    }
+
+    private double GetConcessionAmount(string guid) =>
+        concessionAmounts.GetValueOrDefault(guid) ?? 0;
+
+    private double CalculateDueAfter(string guid, double currentDue, double advanceToUse, double amountToCollect) =>
+        Math.Max(0, currentDue - advanceToUse - amountToCollect - GetConcessionAmount(guid));
+
+    private double GetDueAfter(HmsAllDueBillRow bill)
+    {
+        var guid = bill.requestguid ?? "";
+        if (previewResponses.TryGetValue(guid, out var preview))
         {
-            return val ?? 0;
+            return preview.due_after;
         }
-        return 0;
+
+        var advanceToUse = selectedBills.TryGetValue(guid, out var request)
+            ? request.advance_to_use
+            : 0;
+        var amountToCollect = selectedBills.TryGetValue(guid, out request)
+            ? request.cash_collected
+            : 0;
+        return CalculateDueAfter(guid, bill.due_amount, advanceToUse, amountToCollect);
+    }
+
+    private void OnConcessionAmountChanged(string guid)
+    {
+        var concession = GetConcessionAmount(guid);
+        if (selectedBills.TryGetValue(guid, out var request))
+        {
+            request.concession = concession;
+        }
+
+        if (!previewResponses.TryGetValue(guid, out var preview))
+        {
+            return;
+        }
+
+        if (preview.current_due <= 0)
+        {
+            var bill = dueBills.FirstOrDefault(b => b.requestguid == guid);
+            if (bill != null)
+            {
+                preview.current_due = bill.due_amount;
+            }
+        }
+
+        preview.due_after = CalculateDueAfter(
+            guid,
+            preview.current_due,
+            preview.advance_to_use,
+            preview.amount_to_collect);
     }
 
     private void OnCollectedAmountChanged(string guid)
     {
         var amount = collectedAmounts.GetValueOrDefault(guid, null) ?? 0;
         if (selectedBills.TryGetValue(guid, out var req))
+        {
             req.cash_collected = amount;
+            req.concession = GetConcessionAmount(guid);
+        }
         // update preview locally
         if (previewResponses.TryGetValue(guid, out var p))
         {
@@ -2014,7 +2063,7 @@
                 if (bill != null) p.current_due = bill.due_amount;
             }
             p.amount_to_collect = amount;
-            p.due_after = Math.Max(0, p.current_due - p.advance_to_use - amount);
+            p.due_after = CalculateDueAfter(guid, p.current_due, p.advance_to_use, amount);
         }
     }
 
@@ -2025,7 +2074,7 @@
     /// Behaviour:
     ///  • If no bills are manually checked, ALL visible bills are auto-selected first.
     ///  • The entered cash is distributed greedily: fill bill 1 fully, then bill 2, etc.
-    ///  • Cap per bill = bill.due_amount so the user's cash is never silently swallowed.
+    ///  • Cap per bill = due after concession so the user's cash is never silently swallowed.
     ///  • Only bills that receive a non-zero allocation are selected (checked).
     ///  • collectedAmounts dictionary is always kept in sync with req.cash_collected.
     /// </summary>
@@ -2067,7 +2116,7 @@
             if (remaining <= 0) break;  // no money left — skip remaining bills entirely
 
             var guid = bill.requestguid ?? "";
-            double billCap = Math.Max(0, bill.due_amount);
+            double billCap = Math.Max(0, bill.due_amount - GetConcessionAmount(guid));
 
             if (billCap <= 0) continue;  // bill already fully paid — skip
 
@@ -2081,6 +2130,7 @@
             if (selectedBills.TryGetValue(guid, out var req))
             {
                 req.cash_collected = allocate;
+                req.concession = GetConcessionAmount(guid);
             }
             collectedAmounts[guid] = allocate == 0 ? null : allocate;
 
@@ -2089,7 +2139,7 @@
             {
                 if (p.current_due <= 0) p.current_due = bill.due_amount;
                 p.amount_to_collect = allocate;
-                p.due_after = Math.Max(0, p.current_due - p.advance_to_use - allocate);
+                p.due_after = CalculateDueAfter(guid, p.current_due, p.advance_to_use, allocate);
             }
         }
 
@@ -2162,11 +2212,13 @@
             foreach (var req in selectedBills.Values)
             {
                 var rowMode = billPayModes.TryGetValue(req.requestguid, out var bpm) && !string.IsNullOrWhiteSpace(bpm) ? bpm : payMode;
+                var concession = concessionAmounts.GetValueOrDefault(req.requestguid) ?? 0;
                 var item = new HmsBulkDueCollectionItem
                 {
                     requestguid     = req.requestguid,
                     cash_collected  = req.cash_collected,
                     advance_to_use  = req.advance_to_use,
+                    concession      = concession,
                     collection_type = rowMode,
                     reference_no    = effectiveRef,
                     bank_name       = req.bank_name,

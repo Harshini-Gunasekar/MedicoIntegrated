@@ -45,6 +45,36 @@ namespace medico_backend.Model
         public DateTime updated_at { get; set; } = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Utc);
     }
 
+    [Table("op_casesheet_doctor_notes")]
+    public class OpCaseSheetDoctorNoteModel
+    {
+        [ExplicitKey]
+        public Guid note_id { get; set; } = Guid.NewGuid();
+        public Guid? op_id { get; set; }
+        public Guid? ip_id { get; set; }
+        public decimal custid { get; set; }
+        public int dcode { get; set; }
+        public string? notes { get; set; }
+        public DateTime entereddate { get; set; } = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Utc);
+        public DateTime updateddate { get; set; } = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Utc);
+        public string? tenant_code { get; set; }
+        public int? usercode { get; set; }
+        public bool isdeleted { get; set; } = false;
+        [Write(false)]
+        public string? doctor_name { get; set; }
+    }
+
+    public class SaveDoctorNoteRequest
+    {
+        public string? note_id { get; set; }
+        public string? op_id { get; set; }
+        public string? ip_id { get; set; }
+        public decimal custid { get; set; }
+        public int dcode { get; set; }
+        public string? notes { get; set; }
+        public int? usercode { get; set; }
+    }
+
 
     [Table("op_case_sheet_diagnosis")]
     public class OpCaseSheetDiagnosisModel
@@ -247,7 +277,9 @@ namespace medico_backend.Model
 
         public decimal quantity { get; set; } = 1;
         public decimal? rate { get; set; }
+        public decimal? discount { get; set; }
         public decimal? amount { get; set; }
+        public string? notes { get; set; }
 
 
         // Result tracking
@@ -440,7 +472,9 @@ namespace medico_backend.Model
         public string? test_category { get; set; }
         public decimal quantity { get; set; } = 1;
         public decimal? rate { get; set; }
+        public decimal? discount { get; set; }
         public decimal? amount { get; set; }
+        public string? notes { get; set; }
     }
 
 

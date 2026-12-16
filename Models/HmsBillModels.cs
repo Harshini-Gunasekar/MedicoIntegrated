@@ -446,6 +446,9 @@ namespace Booking.Models
         public DateTime? receipt_date { get; set; }
         public string requestguid { get; set; } = "";
         public string? bill_no { get; set; }
+        public string? dept { get; set; }
+        public string? op_id { get; set; }
+        public string? ip_id { get; set; }
         public DateTime? bill_date { get; set; }
         public decimal? custid { get; set; }
         public string? patient_name { get; set; }
@@ -478,11 +481,15 @@ namespace Booking.Models
         public string? patient_name { get; set; }
         public string? mobileno { get; set; }
         public double total_amount { get; set; }
+        public double? net_amount { get; set; }
+        public double? paid_amount { get; set; }
         public double gross_amount { get; set; }
         public double discount_amount { get; set; }
         public string? doctor_name { get; set; }
         public string? cancellation_reason { get; set; }
+        public string? cancel_reason { get; set; }
         public string? cancelled_by { get; set; }
+        public string? user_name { get; set; }
     }
 
     public class HmsOpCategoryCollectionResponse
