@@ -111,7 +111,7 @@
                     <section class="ucs-metrics" aria-label="Collection summary totals">
                         @foreach (var metric in metrics)
                         {
-                            <article class="ucs-metric-card">
+                            <article class="ucs-metric-card @GetMetricCssClass(metric)">
                                 <span><i class="bi bi-wallet2"></i> @metric.Label</span>
                                 <strong>@metric.Value</strong>
                             </article>
@@ -159,7 +159,7 @@
                                 <section class="ucs-metrics ucs-shift-metrics" aria-label="Shift summary totals">
                                     @foreach (var metric in shift.Metrics)
                                     {
-                                        <article class="ucs-metric-card">
+                                        <article class="ucs-metric-card @GetMetricCssClass(metric)">
                                             <span><i class="bi bi-wallet2"></i> @metric.Label</span>
                                             <strong>@metric.Value</strong>
                                         </article>
@@ -541,23 +541,63 @@
         if (source.ValueKind != JsonValueKind.Object) return result;
         foreach (var property in source.EnumerateObject())
         {
+            var key = NormalizeKey(property.Name);
+            if (key is "usercount" or "concessionamount" or "editedcount" or "editedamount" or
+                "cancelledcount" or "canceledcount" or "cancelcount")
+            {
+                continue;
+            }
+
             if (property.Value.ValueKind is not (JsonValueKind.String or JsonValueKind.Number or JsonValueKind.True or JsonValueKind.False))
             {
                 continue;
             }
 
-            if (property.Name.Equals("success", StringComparison.OrdinalIgnoreCase) ||
-                property.Name.Equals("status", StringComparison.OrdinalIgnoreCase) ||
-                property.Name.Equals("message", StringComparison.OrdinalIgnoreCase) ||
-                property.Name.Equals("error", StringComparison.OrdinalIgnoreCase))
+            if (key is "success" or "status" or "message" or "error")
             {
                 continue;
             }
 
-            result.Add(new SummaryMetric(FormatLabel(property.Name), FormatJsonValue(property.Value)));
+            var value = FormatJsonValue(property.Value);
+            if ((key is "cancelledamount" or "canceledamount" or "cancelamount") &&
+                TryGetNormalizedProperty(source, out var cancelledCount, "cancelledcount", "canceledcount", "cancelcount"))
+            {
+                value += $" ({FormatJsonValue(cancelledCount)})";
+            }
+
+            var label = key == "billcount" ? "Bill Count" : FormatLabel(property.Name);
+            result.Add(new SummaryMetric(label, value));
         }
         return result;
     }
+
+    private static bool TryGetNormalizedProperty(JsonElement source, out JsonElement value, params string[] keys)
+    {
+        if (source.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var property in source.EnumerateObject())
+            {
+                if (keys.Contains(NormalizeKey(property.Name), StringComparer.Ordinal))
+                {
+                    value = property.Value;
+                    return true;
+                }
+            }
+        }
+
+        value = default;
+        return false;
+    }
+
+    private static string NormalizeKey(string value) =>
+        new(value.Where(char.IsLetterOrDigit).Select(char.ToLowerInvariant).ToArray());
+
+    private static string GetMetricCssClass(SummaryMetric metric) => NormalizeKey(metric.Label) switch
+    {
+        "dueamount" => "ucs-metric-card--danger",
+        "totalcollected" or "netcashin" => "ucs-metric-card--positive",
+        _ => ""
+    };
 
     private static JsonElement? FindMetricObject(JsonElement root)
     {
@@ -619,9 +659,25 @@
 
         if (tableRows.Count > 0 && tableColumns.Count > 0)
         {
-            return new ReportTable(title, tableRows, tableColumns);
+            var visibleColumns = tableColumns
+                .Where(column => !ShouldHideColumn(title, column))
+                .ToList();
+            return new ReportTable(title, tableRows, visibleColumns);
         }
         return null;
+    }
+
+    private static bool ShouldHideColumn(string title, string column)
+    {
+        var titleKey = NormalizeKey(title);
+        var columnKey = NormalizeKey(column);
+        return titleKey switch
+        {
+            "usercollectionsummary" or "paymodewisecollection" => columnKey == "pmcode",
+            "billdetails" => columnKey is "usercode" or "concessionamount" or "editedcount" or "editedamount",
+            "cashdetails" => columnKey == "usercode",
+            _ => false
+        };
     }
 
     private static ShiftReport CreateShiftReport(JsonElement shift, int fallbackNumber)
@@ -629,6 +685,7 @@
         var details = shift.EnumerateObject()
             .Where(property => property.Value.ValueKind is JsonValueKind.String or JsonValueKind.Number or
                 JsonValueKind.True or JsonValueKind.False or JsonValueKind.Null)
+            .Where(property => !IsHiddenShiftDetail(property.Name))
             .Select(property => new SummaryMetric(FormatLabel(property.Name), FormatJsonValue(property.Value)))
             .ToList();
         var shiftNumber = GetPropertyText(shift, "shiftsno");
@@ -665,6 +722,10 @@
         return new ShiftReport(title, details, shiftMetrics, shiftTables);
     }
 
+    private static bool IsHiddenShiftDetail(string name) => NormalizeKey(name) is
+        "cnttid" or "shiftsno" or "counterdate" or "shiftfrom" or "shiftto" or "shiftmode" or
+        "closetype" or "bhcode" or "cntcode" or "countername";
+
     private static string GetPropertyText(JsonElement element, string propertyName)
     {
         if (!TryGetPropertyIgnoreCase(element, propertyName, out var value) ||
@@ -697,7 +758,7 @@
                         <tr>
                             @foreach (var column in table.Columns)
                             {
-                                <td>@GetCellValue(row, column)</td>
+                                <td class="@GetCellClass(row, column)">@GetCellValue(row, column)</td>
                             }
                         </tr>
                     }
@@ -738,6 +799,11 @@
         return FormatJsonValue(value);
     }
 
+    private static string GetCellClass(JsonElement row, string column) =>
+        TryGetPropertyIgnoreCase(row, column, out var value) && value.ValueKind == JsonValueKind.Array
+            ? "ucs-multiline"
+            : "";
+
     private static string FormatNestedRows(JsonElement value)
     {
         var entries = new List<string>();
@@ -765,7 +831,7 @@
             entries.Add(detail);
         }
 
-        return entries.Count > 0 ? string.Join(" | ", entries) : "-";
+        return entries.Count > 0 ? string.Join(Environment.NewLine, entries) : "-";
     }
 
     private static string FormatJsonValue(JsonElement value) => value.ValueKind switch

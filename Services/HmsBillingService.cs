@@ -889,7 +889,7 @@ namespace Booking.Services
                 {
                     queryParams.Add($"ip_id={ip_id.Value}");
                 }
-                else if (!string.IsNullOrEmpty(opvisitid))
+                if (!string.IsNullOrEmpty(opvisitid))
                 {
                     queryParams.Add($"opvisitid={Uri.EscapeDataString(opvisitid)}");
                 }
@@ -903,6 +903,19 @@ namespace Booking.Services
                 Console.WriteLine($"Error fetching unbilled charges: {ex.Message}");
                 return new List<UnbilledChargeSummary>();
             }
+        }
+
+        public async Task<List<UnbilledChargeSummary>> GetUnlinkedOtUnbilledChargesByCustomerAsync(decimal custid)
+        {
+            if (custid <= 0)
+            {
+                return new List<UnbilledChargeSummary>();
+            }
+
+            var customerId = Uri.EscapeDataString(custid.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            var rawJson = await GetClient().GetStringAsync(
+                $"api/UnbilledCharges/by-customer?custid={customerId}&only_unlinked_ot=true");
+            return ParseUnbilledChargeSummaryList(rawJson);
         }
 
         public async Task<List<UnbilledChargeSummary>> GetAllUnbilledChargesAsync(
