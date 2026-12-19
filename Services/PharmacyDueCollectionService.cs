@@ -303,6 +303,63 @@ namespace Booking.Services
         }
 
         /// <summary>
+        /// POST /api/ItemMaster/add-payment
+        /// Adds a direct payment against an existing pharmacy sales bill.
+        /// </summary>
+        public async Task<PharmacyDueCollectionActionResponse> AddSalesPaymentAsync(sales_add_payment_request request)
+        {
+            try
+            {
+                var client = CreateHttpClient();
+                var response = await client.PostAsJsonAsync("api/ItemMaster/add-payment", request);
+                var json = await response.Content.ReadAsStringAsync();
+
+                if (response.IsSuccessStatusCode)
+                {
+                    if (!string.IsNullOrWhiteSpace(json))
+                    {
+                        try
+                        {
+                            var parsed = JsonSerializer.Deserialize<PharmacyDueCollectionActionResponse>(json, _jsonOptions);
+                            if (parsed != null)
+                            {
+                                if (string.IsNullOrWhiteSpace(parsed.Status))
+                                    parsed.Status = "Success";
+                                return parsed;
+                            }
+                        }
+                        catch (JsonException)
+                        {
+                        }
+                    }
+
+                    return new PharmacyDueCollectionActionResponse
+                    {
+                        Status = "Success",
+                        Message = "Pharmacy sales payment received successfully."
+                    };
+                }
+
+                return new PharmacyDueCollectionActionResponse
+                {
+                    Status = "Failed",
+                    Message = string.IsNullOrWhiteSpace(json)
+                        ? $"HTTP Error {(int)response.StatusCode}: {response.ReasonPhrase}"
+                        : json
+                };
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[PharmacyDueCollectionService] AddSalesPaymentAsync error: {ex.Message}");
+                return new PharmacyDueCollectionActionResponse
+                {
+                    Status = "Failed",
+                    Message = ex.Message
+                };
+            }
+        }
+
+        /// <summary>
         /// 3) BULK DUE COLLECTION (NEW)
         /// POST /api/ItemMaster/insertbulkduecollection
         /// </summary>

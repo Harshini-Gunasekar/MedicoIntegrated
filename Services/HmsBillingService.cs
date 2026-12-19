@@ -119,6 +119,7 @@ namespace Booking.Services
                     custid = filter.custid,
                     dcode = filter.dcode,
                     pendingonly = filter.pendingonly,
+                    is_cancelled = filter.is_cancelled,
                     iscashbill = filter.iscashbill,
                     iscreditbill = filter.iscreditbill,
                     search = filter.search,
@@ -141,6 +142,64 @@ namespace Booking.Services
             catch (Exception ex)
             {
                 Console.WriteLine($"Error fetching bills list: {ex.Message}");
+                return null;
+            }
+        }
+
+        public async Task<HmsBillListResponse?> ListOpIpBillsAsync(
+            HmsBillFilterRequest filter,
+            string billType,
+            string? tenantCode = null)
+        {
+            try
+            {
+                var sanitizedFilter = new
+                {
+                    bill_type = billType,
+                    bhcode = filter.bhcode.HasValue && filter.bhcode.Value > 0 ? filter.bhcode.Value : 0,
+                    cntcode = filter.cntcode.HasValue && filter.cntcode.Value > 0 ? filter.cntcode.Value : 0,
+                    fromdate = filter.fromdate.HasValue ? filter.fromdate.Value.ToString("yyyy-MM-dd") : null,
+                    todate = filter.todate.HasValue ? filter.todate.Value.ToString("yyyy-MM-dd") : null,
+                    pendingonly = filter.pendingonly ?? false,
+                    search = filter.search ?? "",
+                    page = filter.page > 0 ? filter.page : 1,
+                    pagesize = filter.pagesize > 0 ? filter.pagesize : 20
+                };
+
+                Console.WriteLine(
+                    $"[ListOpIpBillsAsync] Request: type={billType}, from={sanitizedFilter.fromdate}, " +
+                    $"to={sanitizedFilter.todate}, bh={sanitizedFilter.bhcode}, cnt={sanitizedFilter.cntcode}");
+
+                var response = await GetClient(tenantCode)
+                    .PostAsJsonAsync("api/Billing/list-op-ip-bills", sanitizedFilter);
+                var rawResponse = await response.Content.ReadAsStringAsync();
+                Console.WriteLine($"[ListOpIpBillsAsync] Response ({response.StatusCode}): {rawResponse}");
+
+                if (!response.IsSuccessStatusCode)
+                {
+                    return null;
+                }
+
+                var result = Newtonsoft.Json.JsonConvert.DeserializeObject<HmsBillListResponse>(rawResponse);
+                if (result != null)
+                {
+                    return result;
+                }
+
+                var bills = Newtonsoft.Json.JsonConvert.DeserializeObject<List<HmsBillSummary>>(rawResponse);
+                return bills == null
+                    ? null
+                    : new HmsBillListResponse
+                    {
+                        total = bills.Count,
+                        page = sanitizedFilter.page,
+                        pageSize = sanitizedFilter.pagesize,
+                        data = bills
+                    };
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Error fetching OP/IP bills list: {ex.Message}");
                 return null;
             }
         }
@@ -195,6 +254,42 @@ namespace Booking.Services
                 return null;
             }
         }
+
+        public async Task<string?> GetVisitBillingStatusAsync(Guid? opId, Guid? ipId, string status)
+        {
+            try
+            {
+                var opIdValue = opId.HasValue && opId.Value != Guid.Empty
+                    ? Uri.EscapeDataString(opId.Value.ToString())
+                    : "";
+                var ipIdValue = ipId.HasValue && ipId.Value != Guid.Empty
+                    ? Uri.EscapeDataString(ipId.Value.ToString())
+                    : "";
+                var statusValue = Uri.EscapeDataString((status ?? "").Trim().ToLowerInvariant());
+                var url = $"api/CaseSheet/visit-billing-status?op_id={opIdValue}";
+                if (!string.IsNullOrEmpty(ipIdValue))
+                {
+                    url += $"&ip_id={ipIdValue}";
+                }
+                url += $"&status={statusValue}";
+
+                var response = await GetClient().GetAsync(url);
+                var responseBody = await response.Content.ReadAsStringAsync();
+                if (!response.IsSuccessStatusCode)
+                {
+                    Console.WriteLine($"[HmsBillingService] Visit billing status request failed ({response.StatusCode}): {responseBody}");
+                    return null;
+                }
+
+                return responseBody;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Error fetching visit billing status: {ex.Message}");
+                return null;
+            }
+        }
+
         public async Task<string> UpdateBillAsync(HmsBillModel model)
         {
             try
@@ -218,7 +313,14 @@ namespace Booking.Services
         {
             try
             {
-                var payload = new { requestguid, usercode, reason, cancel_reason = reason };
+                var payload = new { requestguid, usercode, reason };
+                var jsonPayload = System.Text.Json.JsonSerializer.Serialize(
+                    payload,
+                    new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+                Console.WriteLine("--- CANCEL BILL JSON PAYLOAD ---");
+                Console.WriteLine(jsonPayload);
+                Console.WriteLine("--------------------------------");
+
                 var response = await GetClient().PostAsJsonAsync("api/HmsBilling/cancel-bill", payload);
                 var rawResponse = await response.Content.ReadAsStringAsync();
                 

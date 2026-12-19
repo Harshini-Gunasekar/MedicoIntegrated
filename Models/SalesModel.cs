@@ -67,8 +67,24 @@ public class sales_master
     public bool isactive { get; set; }
 
     public bool deleted { get; set; }
+    [System.Text.Json.Serialization.JsonPropertyName("is_deleted")]
+    [Newtonsoft.Json.JsonProperty("is_deleted")]
+    public bool is_deleted { get; set; }
+    public bool iscancelled { get; set; }
+    public bool is_cancelled { get; set; }
 
     public string? remarks { get; set; }
+
+    public string? cancel_reason { get; set; }
+    public string? cancellation_reason { get; set; }
+    public string? deleted_reason { get; set; }
+    public string? cancelled_by { get; set; }
+    public string? cancelled_by_name { get; set; }
+    public string? deleted_by { get; set; }
+    public string? deleted_by_name { get; set; }
+    public string? user_name { get; set; }
+    public string? username { get; set; }
+    public DateTime? cancelled_date { get; set; }
 
     public DateTime createddate { get; set; }
 

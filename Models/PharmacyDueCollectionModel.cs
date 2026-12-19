@@ -4,6 +4,69 @@ using System.Text.Json.Serialization;
 
 namespace Booking.Models
 {
+    public class sales_add_payment_request
+    {
+        [JsonPropertyName("salescode")]
+        public long salescode { get; set; }
+
+        [JsonPropertyName("amount")]
+        public decimal amount { get; set; }
+
+        [JsonPropertyName("paymentmode")]
+        public string? paymentmode { get; set; } = "CASH";
+
+        [JsonPropertyName("pmcode")]
+        public decimal? pmcode { get; set; }
+
+        [JsonPropertyName("pmc1")]
+        public double? pmc1 { get; set; }
+
+        [JsonPropertyName("pmc2")]
+        public double? pmc2 { get; set; }
+
+        [JsonPropertyName("pmc3")]
+        public double? pmc3 { get; set; }
+
+        [JsonPropertyName("pmc1_amount")]
+        public double? pmc1_amount { get; set; }
+
+        [JsonPropertyName("pmc2_amount")]
+        public double? pmc2_amount { get; set; }
+
+        [JsonPropertyName("pmc3_amount")]
+        public double? pmc3_amount { get; set; }
+
+        [JsonPropertyName("chequeno")]
+        public string? chequeno { get; set; }
+
+        [JsonPropertyName("accountno")]
+        public string? accountno { get; set; }
+
+        [JsonPropertyName("referenceno")]
+        public string? referenceno { get; set; }
+
+        [JsonPropertyName("remarks")]
+        public string? remarks { get; set; }
+
+        [JsonPropertyName("bh_code")]
+        public int? bh_code { get; set; }
+
+        [JsonPropertyName("cntcode")]
+        public decimal? cntcode { get; set; }
+
+        [JsonPropertyName("cnttid")]
+        public string? cnttid { get; set; }
+
+        [JsonPropertyName("usercode")]
+        public long? usercode { get; set; }
+
+        [JsonPropertyName("branchcode")]
+        public string? branchcode { get; set; }
+
+        [JsonPropertyName("companycode")]
+        public string? companycode { get; set; }
+    }
+
     // =========================================================
     //  PHARMACY DUE COLLECTION — MODELS & DTOS
     // =========================================================

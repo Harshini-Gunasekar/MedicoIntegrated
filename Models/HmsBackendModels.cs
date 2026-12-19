@@ -5,6 +5,7 @@ namespace Booking.Models
 {
     public class HmsBillFilterRequest
     {
+        public string? bill_type { get; set; }
         public int? bhcode { get; set; }
         public int? cntcode { get; set; }
         public Guid? ip_id { get; set; }
@@ -13,6 +14,7 @@ namespace Booking.Models
         public decimal? custid { get; set; }
         public int? dcode { get; set; }
         public bool? pendingonly { get; set; }
+        public bool? is_cancelled { get; set; }
         public bool? iscashbill { get; set; }
         public bool? iscreditbill { get; set; }
         public string? search { get; set; }
@@ -39,6 +41,12 @@ namespace Booking.Models
         public double? paid_amount { get; set; }
         public double? balance_amount { get; set; }
         public bool is_settled { get; set; }
+        [System.Text.Json.Serialization.JsonPropertyName("iscancelled")]
+        [Newtonsoft.Json.JsonProperty("iscancelled")]
+        public bool iscancelled { get; set; }
+        [System.Text.Json.Serialization.JsonPropertyName("is_cancelled")]
+        [Newtonsoft.Json.JsonProperty("is_cancelled")]
+        public bool is_cancelled { get; set; }
         public int? enteredbhcode { get; set; }
         public int? cntcode { get; set; }
         public string? opvisitid { get; set; }
@@ -52,6 +60,9 @@ namespace Booking.Models
         public string? username { get; set; }
         public string? user_name { get; set; }
         public string? created_by { get; set; }
+        public string? cancellation_reason { get; set; }
+        public string? cancel_reason { get; set; }
+        public string? cancelled_by { get; set; }
         public string? op_no { get; set; }
         public string? opno { get; set; }
         public string? ip_no { get; set; }

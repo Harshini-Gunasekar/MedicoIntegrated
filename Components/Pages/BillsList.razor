@@ -183,7 +183,7 @@
                 } *@
 
                 <!-- Counts for OP, Dressing, Other Services, and IP for Selected Date Range -->
-                <div class="bill-view-toggle" role="group" aria-label="Select bill view">
+                <div class="bill-view-toggle @(showCancelledBills ? "cancelled-view-active" : "")" role="group" aria-label="Select bill view">
                     <button type="button"
                             class="bill-view-toggle-button @(!showCancelledBills ? "active" : "")"
                             aria-pressed="@(!showCancelledBills)"
@@ -302,11 +302,11 @@
                             <tr>
                                 <td class="sno-cell">@(cancelledSno++)</td>
                                 <td><span class="sample-id-badge">@bill.bill_no</span></td>
-                                <td>@(bill.bill_date?.ToString("dd-MMM-yyyy HH:mm") ?? "-")</td>
+                                <td>@(DateTimeHelper.ConvertUtcToIst(bill.bill_date)?.ToString("dd-MMM-yyyy HH:mm") ?? "-")</td>
                                 <td>
                                     <div style="display: flex; align-items: center; gap: 0.75rem;">
                                         <span class="avatar-circle">@(string.IsNullOrWhiteSpace(bill.patient_name) ? "P" : bill.patient_name[0].ToString().ToUpperInvariant())</span>
-                                        <span class="fw-bold text-slate-800">@bill.patient_name</span>
+                                        <span class="fw-bold text-slate-800">@GetBillPatientDisplayName(bill.custid, bill.patient_name)</span>
                                     </div>
                                 </td>
                                 <td><span class="badge bg-light text-dark border">@(bill.custid > 0 ? bill.custid.ToString() : "-")</span></td>
@@ -335,14 +335,14 @@
                         int sno = (filter.page - 1) * filter.pagesize + 1;
                         foreach (var bill in billsList.data)
                         {
-                            <tr>
+                            <tr class="@(bill.iscancelled || bill.is_cancelled ? "cancelled-bill-row" : "")">
                                 <td class="sno-cell">@(sno++)</td>
                                 <td><span class="sample-id-badge">@bill.bill_no</span></td>
                                 <td>@(DateTimeHelper.ConvertUtcToIst(bill.bill_date)?.ToString("dd-MMM-yyyy HH:mm") ?? "-")</td>
                                 <td>
                                     <div style="display: flex; align-items: center; gap: 0.75rem;">
                                         <span class="avatar-circle">@(string.IsNullOrEmpty(bill.patient_name) ? "P" : bill.patient_name[0].ToString().ToUpper())</span>
-                                        <span class="fw-bold text-slate-800">@bill.patient_name</span>
+                                        <span class="fw-bold text-slate-800">@GetBillPatientDisplayName(bill.custid, bill.patient_name)</span>
                                     </div>
                                 </td>
                                 <td><span class="badge bg-light text-dark border">@(bill.custid > 0 ? bill.custid.ToString() : "-")</span></td>
@@ -804,6 +804,7 @@
     private HmsBillResponse? selectedBill;
     private List<TestMasterModel> testNameLookup = new();
     private List<Booking.Models.BranchModel> branches = new();
+    private List<SharedComponents.Rcl.Models.CustomerModel> patientMasters = new();
     private HashSet<int> userAllowedBranchCodes = new();
     private string selectedPaymentStatus = "all";
     private string doctorSearchText = "";
@@ -813,6 +814,75 @@
     private Task? doctorsLookupTask;
     private Task? usersLookupTask;
     private Task? opRegistrationsLookupTask;
+    private bool patientMastersLoaded;
+
+    private async Task LoadPatientMastersAsync()
+    {
+        if (patientMastersLoaded) return;
+        try
+        {
+            var client = ClientFactory.CreateClient("LabCareUrl");
+            if (!string.IsNullOrEmpty(TenantState?.TenantCode))
+            {
+                client.DefaultRequestHeaders.Remove("tenant_code");
+                client.DefaultRequestHeaders.Add("tenant_code", TenantState.TenantCode);
+            }
+            if (!string.IsNullOrEmpty(TenantState?.AuthToken))
+            {
+                client.DefaultRequestHeaders.Authorization =
+                    new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", TenantState.AuthToken);
+            }
+
+            using var response = await client.GetAsync("api/customer/getcus");
+            if (response.IsSuccessStatusCode)
+            {
+                var json = await response.Content.ReadAsStringAsync();
+                patientMasters = JsonConvert.DeserializeObject<List<SharedComponents.Rcl.Models.CustomerModel>>(json) ?? new();
+                patientMastersLoaded = true;
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[BillsList] Patient master load failed: {ex.Message}");
+        }
+    }
+
+    private string GetBillPatientDisplayName(decimal? custId, string? billPatientName)
+    {
+        var customer = custId.HasValue && custId.Value > 0
+            ? patientMasters.FirstOrDefault(p => p.custid == (long)custId.Value)
+            : null;
+
+        if (customer != null)
+        {
+            var patientName = !string.IsNullOrWhiteSpace(customer.name)
+                ? customer.name.Trim()
+                : (!string.IsNullOrWhiteSpace(customer.namewithinitials)
+                    ? customer.namewithinitials.Trim()
+                    : billPatientName?.Trim());
+
+            var initial = customer.initial?.Trim().TrimEnd('.');
+            if (!string.IsNullOrWhiteSpace(patientName) && !string.IsNullOrWhiteSpace(initial))
+            {
+                if (patientName.EndsWith($" {initial}", StringComparison.OrdinalIgnoreCase))
+                {
+                    return patientName;
+                }
+                if (patientName.StartsWith($"{initial} ", StringComparison.OrdinalIgnoreCase))
+                {
+                    patientName = patientName.Substring(initial.Length).Trim();
+                }
+                return $"{patientName} {initial}";
+            }
+            if (!string.IsNullOrWhiteSpace(patientName))
+            {
+                return patientName;
+            }
+        }
+
+        return string.IsNullOrWhiteSpace(billPatientName) ? "-" : billPatientName.Trim();
+    }
 
     private string? activeDropdownGuid;
     private string? activeDropdownStyle;
@@ -879,7 +949,8 @@
             catch {}
 
             await LoadBranchesAsync();
-            
+            _ = LoadPatientMastersAsync();
+            await EnsureUsersLoadedAsync();
             await LoadInitialBillsAsync();
             StateHasChanged();
         }
@@ -1273,64 +1344,35 @@
             var userObj = usersList.FirstOrDefault(u => u.user != null && (u.user.user_code == userCode.Value || u.user.usercode == userCode.Value));
             if (userObj?.user != null)
             {
-                if (!string.IsNullOrWhiteSpace(userObj.user.short_name) && !userObj.user.short_name.Trim().Equals("System", StringComparison.OrdinalIgnoreCase))
-                {
-                    return userObj.user.short_name.Trim();
-                }
                 if (!string.IsNullOrWhiteSpace(userObj.user.name) && !userObj.user.name.Trim().Equals("System", StringComparison.OrdinalIgnoreCase))
                 {
                     return userObj.user.name.Trim();
                 }
             }
+
+            if (!string.IsNullOrWhiteSpace(directName) &&
+                !directName.Trim().Equals("System", StringComparison.OrdinalIgnoreCase) &&
+                !directName.Trim().Equals("sys", StringComparison.OrdinalIgnoreCase))
+            {
+                return directName.Trim();
+            }
+
+            return $"User {userCode.Value}";
         }
 
-        // Use the API display name only when it is not a system placeholder.
-        if (!string.IsNullOrWhiteSpace(directName) && !directName.Trim().Equals("System", StringComparison.OrdinalIgnoreCase) && !directName.Trim().Equals("sys", StringComparison.OrdinalIgnoreCase))
+        if (!string.IsNullOrWhiteSpace(directName) &&
+            !directName.Trim().Equals("System", StringComparison.OrdinalIgnoreCase) &&
+            !directName.Trim().Equals("sys", StringComparison.OrdinalIgnoreCase))
         {
             return directName.Trim();
         }
 
-        // 3. Fallback to logged-in user name from session/TenantState
         if (!string.IsNullOrWhiteSpace(loggedInUserName))
         {
             return loggedInUserName.Trim();
         }
 
-        if (!string.IsNullOrWhiteSpace(TenantState.UserData?.UserName))
-        {
-            return TenantState.UserData.UserName.Trim();
-        }
-
-        if (!string.IsNullOrWhiteSpace(TenantState.TenantName))
-        {
-            return TenantState.TenantName.Trim();
-        }
-
-        // 4. Check if TenantState userCode has a matching user in usersList
-        if (TenantState.UserCode > 0)
-        {
-            var currentUserObj = usersList.FirstOrDefault(u => u.user != null && (u.user.user_code == TenantState.UserCode || u.user.usercode == TenantState.UserCode));
-            if (currentUserObj?.user != null)
-            {
-                if (!string.IsNullOrWhiteSpace(currentUserObj.user.short_name) && !currentUserObj.user.short_name.Trim().Equals("System", StringComparison.OrdinalIgnoreCase))
-                {
-                    return currentUserObj.user.short_name.Trim();
-                }
-                if (!string.IsNullOrWhiteSpace(currentUserObj.user.name) && !currentUserObj.user.name.Trim().Equals("System", StringComparison.OrdinalIgnoreCase))
-                {
-                    return currentUserObj.user.name.Trim();
-                }
-            }
-        }
-
-        // 5. If usersList has users, pick the first non-system user's name
-        var firstValidUser = usersList.FirstOrDefault(u => u.user != null && !string.IsNullOrWhiteSpace(u.user.name) && !u.user.name.Trim().Equals("System", StringComparison.OrdinalIgnoreCase));
-        if (firstValidUser?.user != null)
-        {
-            return !string.IsNullOrWhiteSpace(firstValidUser.user.short_name) ? firstValidUser.user.short_name.Trim() : firstValidUser.user.name.Trim();
-        }
-
-        return "Admin";
+        return "System";
     }
 
     private Task SearchCurrentViewAsync() =>
@@ -1394,7 +1436,7 @@
             var toDate = filter.todate?.ToString("yyyy-MM-dd") ?? DateTime.Today.ToString("yyyy-MM-dd");
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             using var response = await client.GetAsync(
-                $"api/Billing/cancelled-bills?fromdate={fromDate}&todate={toDate}",
+                $"api/HmsBilling/cancelled-bills?fromdate={fromDate}&todate={toDate}",
                 timeout.Token);
             var responseBody = await response.Content.ReadAsStringAsync();
             if (!response.IsSuccessStatusCode)
@@ -1532,7 +1574,8 @@
             todate = filter.todate,
             custid = filter.custid,
             dcode = filter.dcode,
-            pendingonly = filter.pendingonly,
+            pendingonly = null,
+            is_cancelled = true,
             iscashbill = filter.iscashbill,
             iscreditbill = filter.iscreditbill,
             search = filter.search,
@@ -1716,7 +1759,7 @@
                 todate = filter.todate,
                 custid = filter.custid,
                 dcode = filter.dcode,
-                pendingonly = filter.pendingonly,
+                pendingonly = null,
                 iscashbill = filter.iscashbill,
                 iscreditbill = filter.iscreditbill,
                 search = filter.search,
@@ -1925,6 +1968,47 @@
         cancelBillReason = string.Empty;
     }
 
+    private async Task<int> GetLoggedInUserCodeAsync()
+    {
+        try
+        {
+            var userDetails = await _sessionStorage.GetAsync<SharedComponents.Rcl.Models.UserDetailsModel>("UserDetails");
+            if (userDetails.Success && userDetails.Value?.UserCode is int userCode && userCode > 0)
+            {
+                return userCode;
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[BillsList] Could not read logged-in user code from session: {ex.Message}");
+        }
+
+        if (TenantState?.UserCode is int tenantUserCode && tenantUserCode > 0)
+        {
+            return tenantUserCode;
+        }
+
+        if (TenantState?.UserData?.UserCode is int sessionUserCode && sessionUserCode > 0)
+        {
+            return sessionUserCode;
+        }
+
+        try
+        {
+            var userCodeResult = await _sessionStorage.GetAsync<string>("usercode");
+            if (userCodeResult.Success && int.TryParse(userCodeResult.Value, out var storedUserCode) && storedUserCode > 0)
+            {
+                return storedUserCode;
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[BillsList] Could not read stored user code: {ex.Message}");
+        }
+
+        return 1;
+    }
+
     private async Task ConfirmCancelBillAsync()
     {
         if (!canCancelBill)
@@ -1950,7 +2034,8 @@
         isCancellingBill = true;
         try
         {
-            var result = await HmsBillingService.CancelBillAsync(guid, 10, reason);
+            var userCode = await GetLoggedInUserCodeAsync();
+            var result = await HmsBillingService.CancelBillAsync(guid, userCode, reason);
             if (result.StartsWith("Error|", StringComparison.OrdinalIgnoreCase))
             {
                 ToastService.ShowError(result.Substring("Error|".Length));

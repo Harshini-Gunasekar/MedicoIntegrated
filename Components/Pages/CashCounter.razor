@@ -3312,6 +3312,7 @@
     }
     private decimal TotalPharmacyPaid => PharmacySalesList
         .Where(s =>
+            !s.is_deleted &&
             (string.IsNullOrEmpty(DefaultTenant) || string.IsNullOrEmpty(s.tenantcode) || string.Equals(s.tenantcode, DefaultTenant, StringComparison.OrdinalIgnoreCase)) &&
             (!filter.fromdate.HasValue || s.billdate.Date >= filter.fromdate.Value.Date) &&
             (!filter.todate.HasValue || s.billdate.Date <= filter.todate.Value.Date)
@@ -3382,6 +3383,7 @@
 
     private List<sales_master> FilteredPharmacySales => PharmacySalesList
         .Where(s =>
+            !s.is_deleted &&
             (string.IsNullOrEmpty(DefaultTenant) || string.IsNullOrEmpty(s.tenantcode) || string.Equals(s.tenantcode, DefaultTenant, StringComparison.OrdinalIgnoreCase)) &&
             (!filter.fromdate.HasValue || s.billdate.Date >= filter.fromdate.Value.Date || (s.createddate != default && s.createddate.Date >= filter.fromdate.Value.Date)) &&
             (!filter.todate.HasValue || s.billdate.Date <= filter.todate.Value.Date || (s.createddate != default && s.createddate.Date <= filter.todate.Value.Date)) &&
@@ -6052,6 +6054,14 @@
             }
 
             billsList = await HmsBillingService.ListBillsAsync(filter);
+            if (billsList?.data != null)
+            {
+                var activeBills = billsList.data
+                    .Where(b => !b.iscancelled && !b.is_cancelled)
+                    .ToList();
+                billsList.data = activeBills;
+                billsList.total = activeBills.Count;
+            }
             if (loadCalculations)
             {
                 await Task.WhenAll(LoadHospitalTotalsAsync(), LoadDueTotalsAsync());
@@ -6138,9 +6148,12 @@
             var allBills = await HmsBillingService.ListBillsAsync(totalsFilter);
             if (allBills?.data != null && allBills.data.Any())
             {
-                totalHospitalNet = (decimal)allBills.data.Sum(b => (b.net_amount ?? 0));
-                totalHospitalPaid = (decimal)allBills.data.Sum(b => (b.paid_amount ?? 0));
-                totalHospitalBalance = (decimal)allBills.data.Sum(b => (b.balance_amount ?? Math.Max(0, (b.net_amount ?? 0) - (b.paid_amount ?? 0))));
+                var activeBills = allBills.data
+                    .Where(b => !b.iscancelled && !b.is_cancelled)
+                    .ToList();
+                totalHospitalNet = (decimal)activeBills.Sum(b => (b.net_amount ?? 0));
+                totalHospitalPaid = (decimal)activeBills.Sum(b => (b.paid_amount ?? 0));
+                totalHospitalBalance = (decimal)activeBills.Sum(b => (b.balance_amount ?? Math.Max(0, (b.net_amount ?? 0) - (b.paid_amount ?? 0))));
             }
             else
             {
@@ -7262,68 +7275,62 @@
                     return;
                 }
 
-                var remainingAmount = Math.Max(0m, outstandingAmount - collectedAmount);
                 var sale = selectedPharmacySale;
-                var tenantCode = !string.IsNullOrWhiteSpace(sale.tenantcode)
-                    ? sale.tenantcode
-                    : TenantState?.TenantCode;
                 var paymentMode = paymentRequest.collection_type?.Trim().ToUpperInvariant();
                 if (string.IsNullOrWhiteSpace(paymentMode))
                 {
                     ToastService.ShowError("The selected paymode is not available in Paymode Master.");
                     return;
                 }
-                var dueCollectionRequest = new due_collection_request
+
+                var primaryPaymodeCode = paymentRequest.pmc1.HasValue
+                    ? paymentRequest.pmc1
+                    : paymentRequest.pmc2.HasValue
+                        ? paymentRequest.pmc2
+                        : paymentRequest.pmc3;
+
+                var pmc1Code = (paymentRequest.pmc1_amount ?? 0) > 0 && paymentRequest.pmc1.HasValue
+                    ? paymentRequest.pmc1
+                    : null;
+                var pmc2Code = (paymentRequest.pmc2_amount ?? 0) > 0 && paymentRequest.pmc2.HasValue
+                    ? paymentRequest.pmc2
+                    : null;
+                var pmc3Code = (paymentRequest.pmc3_amount ?? 0) > 0 && paymentRequest.pmc3.HasValue
+                    ? paymentRequest.pmc3
+                    : null;
+
+                var pmc1Amount = pmc1Code.HasValue ? (paymentRequest.pmc1_amount ?? 0) : 0;
+                var pmc2Amount = pmc2Code.HasValue ? (paymentRequest.pmc2_amount ?? 0) : 0;
+                var pmc3Amount = pmc3Code.HasValue ? (paymentRequest.pmc3_amount ?? 0) : 0;
+
+                var addPaymentRequest = new sales_add_payment_request
                 {
-                    master = new due_collection_master
-                    {
-                        requestdate = DateTime.Now,
-                        salestype = sale.salestype,
-                        patientid = sale.patientid,
-                        patientname = sale.patientname,
-                        mobileno = sale.mobileno,
-                        address = sale.address,
-                        custid = sale.customercode,
-                        totalbills = 1,
-                        totaldueamount = outstandingAmount,
-                        totalcollectedamount = collectedAmount,
-                        totalremainingamount = remainingAmount,
-                        paymentmode = paymentMode,
-                        chequeno = paymentMode == "CHEQUE" ? paymentRequest.reference_no : null,
-                        referenceno = paymentRequest.reference_no,
-                        remarks = $"Cash counter pharmacy payment for bill {sale.billno}",
-                        status = remainingAmount == 0 ? "PAID" : "PARTIAL",
-                        isactive = true,
-                        usercode = paymentRequest.usercode > 0 ? paymentRequest.usercode : null,
-                        tenantcode = tenantCode,
-                        branchcode = sale.branchcode ?? paymentRequest.enteredbhcode.ToString(),
-                        companycode = sale.companycode,
-                        bh_code = paymentRequest.enteredbhcode > 0 ? paymentRequest.enteredbhcode : sale.bh_code,
-                        cntcode = paymentRequest.cntcode > 0 ? paymentRequest.cntcode : sale.cntcode,
-                        cnttid = sale.cnttid ?? Guid.NewGuid().ToString()
-                    },
-                    details = new List<due_collection_detail>
-                    {
-                        new()
-                        {
-                            salescode = sale.salescode,
-                            billno = sale.billno,
-                            billdate = sale.billdate,
-                            salestype = sale.salestype,
-                            billamount = sale.netamount,
-                            previouslypaidamount = GetPharmacyPaidAmount(sale),
-                            dueamount = outstandingAmount,
-                            collectedamount = collectedAmount,
-                            remainingamount = remainingAmount,
-                            paymentstatus = remainingAmount == 0 ? "PAID" : "PARTIAL",
-                            remarks = $"Cash counter pharmacy payment for bill {sale.billno}",
-                            tenantcode = tenantCode
-                        }
-                    }
+                    salescode = sale.salescode,
+                    amount = collectedAmount,
+                    paymentmode = paymentMode,
+                    pmcode = pmc1Code ?? pmc2Code ?? pmc3Code ?? primaryPaymodeCode,
+                    pmc1 = pmc1Code.HasValue ? (double?)pmc1Code.Value : 0,
+                    pmc2 = pmc2Code.HasValue ? (double?)pmc2Code.Value : 0,
+                    pmc3 = pmc3Code.HasValue ? (double?)pmc3Code.Value : 0,
+                    pmc1_amount = pmc1Amount,
+                    pmc2_amount = pmc2Amount,
+                    pmc3_amount = pmc3Amount,
+                    chequeno = string.Equals(paymentMode, "CHEQUE", StringComparison.OrdinalIgnoreCase)
+                        ? paymentRequest.reference_no
+                        : null,
+                    accountno = null,
+                    referenceno = paymentRequest.reference_no,
+                    remarks = $"Cash counter pharmacy payment for bill {sale.billno}",
+                    bh_code = paymentRequest.enteredbhcode > 0 ? paymentRequest.enteredbhcode : sale.bh_code,
+                    cntcode = paymentRequest.cntcode > 0 ? (decimal?)paymentRequest.cntcode : sale.cntcode,
+                    cnttid = sale.cnttid,
+                    usercode = paymentRequest.usercode > 0 ? paymentRequest.usercode : sale.usercode,
+                    branchcode = sale.branchcode ?? paymentRequest.enteredbhcode.ToString(),
+                    companycode = sale.companycode
                 };
 
-                LogReceivePayload("api/ItemMaster/insertduecollection", dueCollectionRequest);
-                var collectionResult = await PharmacyDueCollectionService.InsertDueCollectionAsync(dueCollectionRequest);
+                LogReceivePayload("api/ItemMaster/add-payment", addPaymentRequest);
+                var collectionResult = await PharmacyDueCollectionService.AddSalesPaymentAsync(addPaymentRequest);
                 if (!collectionResult.IsSuccess)
                 {
                     ToastService.ShowError(collectionResult.Message ?? "Failed to save pharmacy due collection.");
@@ -7921,6 +7928,22 @@
         catch { }
 
         m ??= new sales_master();
+
+        foreach (var key in new[] { "is_deleted", "isdeleted" })
+        {
+            if (TryGetPropertyIgnoreCase(target, key, out var p))
+            {
+                if (p.ValueKind is JsonValueKind.True or JsonValueKind.False)
+                {
+                    m.is_deleted = p.GetBoolean();
+                }
+                else if (bool.TryParse(p.ToString(), out var parsed))
+                {
+                    m.is_deleted = parsed;
+                }
+                break;
+            }
+        }
 
         if (m.salescode == 0)
         {
@@ -8563,6 +8586,7 @@
             if (PharmacySalesList != null)
             {
                 var filteredPharma = PharmacySalesList.Where(s =>
+                    !s.is_deleted &&
                     (string.IsNullOrEmpty(DefaultTenant) || string.IsNullOrEmpty(s.tenantcode) || string.Equals(s.tenantcode, DefaultTenant, StringComparison.OrdinalIgnoreCase)) &&
                     (!filter.fromdate.HasValue || s.billdate.Date >= filter.fromdate.Value.Date) &&
                     (!filter.todate.HasValue || s.billdate.Date <= filter.todate.Value.Date) &&

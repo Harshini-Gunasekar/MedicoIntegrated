@@ -220,6 +220,7 @@ namespace Booking.Models
         public int? enteredbhcode { get; set; }              // branch of the cash counter
         public int? cntcode { get; set; }                    // cash counter code (must have an open shift)
         public int usercode { get; set; }
+        public string? patient_name { get; set; }
     }
 
     public class HmsPayModeSourceRow

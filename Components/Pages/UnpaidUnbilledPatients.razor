@@ -407,7 +407,20 @@
                 <span class="table-bar-title">@TableTitleText</span>
             </div>
 
-            <div class="d-flex align-items-center gap-2">
+            <div class="d-flex align-items-center gap-3">
+                @if (ResolvedMode == "TODAY_VISIT")
+                {
+                    <!-- Queue Order Toggle Button -->
+                    <button type="button"
+                            class="btn-pagination-toggle queue-order-toggle @(sortLatestFirst ? "queue-order-active" : "")"
+                            @onclick="ToggleQueueOrder"
+                            title="Toggle queue order">
+                        <i class="bi @(sortLatestFirst ? "bi-sort-numeric-down-alt" : "bi-sort-numeric-down")"></i>
+                        <span>@(sortLatestFirst ? "Latest First" : "1st Created First")</span>
+                        <span class="badge @(sortLatestFirst ? "bg-primary" : "bg-secondary")">@(sortLatestFirst ? "ON" : "OFF")</span>
+                    </button>
+                }
+
                 <!-- Pagination Toggle Button -->
                 <button type="button" 
                         class="btn-pagination-toggle @(!enablePagination ? "show-all-active" : "")" 
@@ -1267,6 +1280,7 @@
     private bool isYesterdayFilter => fromDate == DateTime.UtcNow.ToIndianTime().Date.AddDays(-1) && toDate == DateTime.UtcNow.ToIndianTime().Date.AddDays(-1);
     private bool isLast7DaysFilter => fromDate == DateTime.UtcNow.ToIndianTime().Date.AddDays(-6) && toDate == DateTime.UtcNow.ToIndianTime().Date;
     private bool isThisMonthFilter => fromDate == new DateTime(DateTime.UtcNow.ToIndianTime().Year, DateTime.UtcNow.ToIndianTime().Month, 1) && toDate == DateTime.UtcNow.ToIndianTime().Date;
+    private bool sortLatestFirst = true;
 
     protected override async Task OnInitializedAsync()
     {
@@ -1277,6 +1291,7 @@
             LoadCountersAsync(),
             LoadPaymodesAsync()
         );
+        await LoadQueueOrderPreferenceAsync();
         await LoadDataAsync();
     }
 
@@ -2255,13 +2270,23 @@
         }
 
         var list = query.ToList();
-        filteredItems = list
-            .OrderByDescending(x => x.VisitDate)
-            .ThenByDescending(x => int.TryParse(x.TokenNo, out int t) ? t : 0)
-            .Select(x => selectedPatientType == "OT"
-                ? x.WithUnbilledCharges(GetOtConsoleUnbilledCharges(x))
-                : x)
-            .ToList();
+        filteredItems = sortLatestFirst
+            ? list
+                .OrderByDescending(x => int.TryParse(x.TokenNo, out int t) && t > 0 ? t : 0)
+                .ThenByDescending(x => x.VisitDate)
+                .ThenBy(x => x.PatientName)
+                .Select(x => selectedPatientType == "OT"
+                    ? x.WithUnbilledCharges(GetOtConsoleUnbilledCharges(x))
+                    : x)
+                .ToList()
+            : list
+                .OrderBy(x => int.TryParse(x.TokenNo, out int t) && t > 0 ? t : int.MaxValue)
+                .ThenBy(x => x.VisitDate)
+                .ThenBy(x => x.PatientName)
+                .Select(x => selectedPatientType == "OT"
+                    ? x.WithUnbilledCharges(GetOtConsoleUnbilledCharges(x))
+                    : x)
+                .ToList();
 
         currentPage = 1;
     }
@@ -2445,8 +2470,65 @@
         else if (ResolvedMode == "UNPAID") selectedCategory = "UNPAID";
         else selectedCategory = "ALL";
         searchQuery = string.Empty;
+        if (ResolvedMode == "TODAY_VISIT")
+        {
+            sortLatestFirst = true;
+            await SaveQueueOrderPreferenceAsync();
+        }
         ApplyFilters();
         await LoadDataAsync();
+    }
+
+    private void ToggleQueueOrder()
+    {
+        sortLatestFirst = !sortLatestFirst;
+        ApplyFilters();
+        _ = SaveQueueOrderPreferenceAsync();
+    }
+
+    private async Task<string> GetEffectiveTenantCodeAsync()
+    {
+        if (!string.IsNullOrWhiteSpace(TenantState?.TenantCode))
+        {
+            return TenantState.TenantCode;
+        }
+
+        try
+        {
+            var tenantResult = await _sessionStorage.GetAsync<string>("tenant_code");
+            if (tenantResult.Success && !string.IsNullOrWhiteSpace(tenantResult.Value))
+            {
+                return tenantResult.Value;
+            }
+        }
+        catch { }
+
+        return "0010";
+    }
+
+    private async Task SaveQueueOrderPreferenceAsync()
+    {
+        try
+        {
+            var tenant = await GetEffectiveTenantCodeAsync();
+            await _sessionStorage.SetAsync($"billing_queue_order_{tenant}", sortLatestFirst);
+        }
+        catch { }
+    }
+
+    private async Task LoadQueueOrderPreferenceAsync()
+    {
+        try
+        {
+            var tenant = await GetEffectiveTenantCodeAsync();
+            var queueOrderResult = await _sessionStorage.GetAsync<bool>($"billing_queue_order_{tenant}");
+            if (queueOrderResult.Success)
+            {
+                sortLatestFirst = queueOrderResult.Value;
+            }
+            ApplyFilters();
+        }
+        catch { }
     }
 
     private void TogglePagination()

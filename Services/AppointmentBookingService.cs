@@ -774,16 +774,26 @@ namespace Booking.Services
             }
         }
 
-        public async Task<List<OPRegistrationModel.OpRegistrationModel>> GetAllOpRegistrationsAsync(DateTime? fromDate = null, DateTime? toDate = null)
+        public async Task<List<OPRegistrationModel.OpRegistrationModel>> GetAllOpRegistrationsAsync(DateTime? fromDate = null, DateTime? toDate = null, string? visitStatus = null)
         {
             try
             {
                 var endpoint = "api/OpRegistration/all";
+                var queryParameters = new List<string>();
                 if (fromDate.HasValue)
                 {
                     var fromDateStr = fromDate.Value.ToString("yyyy-MM-dd");
                     var toDateStr = (toDate ?? fromDate.Value).ToString("yyyy-MM-dd");
-                    endpoint += $"?from_date={fromDateStr}&to_date={toDateStr}";
+                    queryParameters.Add($"from_date={fromDateStr}");
+                    queryParameters.Add($"to_date={toDateStr}");
+                }
+                if (!string.IsNullOrWhiteSpace(visitStatus))
+                {
+                    queryParameters.Add($"visit_status={Uri.EscapeDataString(visitStatus)}");
+                }
+                if (queryParameters.Count > 0)
+                {
+                    endpoint += $"?{string.Join("&", queryParameters)}";
                 }
 
                 var response = await _http.GetAsync(endpoint);

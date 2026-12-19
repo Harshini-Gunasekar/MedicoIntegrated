@@ -1433,9 +1433,69 @@
         }
     }
 
+    private async Task<string?> ResolveAutoBillPatientNameAsync(OpUnbilledRow? selectedOp, string effTenant, string effToken)
+    {
+        if (selectedOp == null) return null;
+
+        var fallbackName = string.IsNullOrWhiteSpace(selectedOp.patient_name)
+            ? $"CUST-{selectedOp.custid}"
+            : selectedOp.patient_name.Trim();
+
+        try
+        {
+            using var client = ClientFactory.CreateClient("LabCareUrl");
+            if (!string.IsNullOrEmpty(effTenant))
+            {
+                client.DefaultRequestHeaders.Remove("tenant_code");
+                client.DefaultRequestHeaders.Add("tenant_code", effTenant);
+            }
+            if (!string.IsNullOrEmpty(effToken))
+            {
+                client.DefaultRequestHeaders.Authorization =
+                    new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", effToken);
+            }
+
+            using var response = await client.GetAsync("api/customer/getcus");
+            if (response.IsSuccessStatusCode)
+            {
+                var json = await response.Content.ReadAsStringAsync();
+                var customers = Newtonsoft.Json.JsonConvert.DeserializeObject<List<SharedComponents.Rcl.Models.CustomerModel>>(json) ??
+                    new List<SharedComponents.Rcl.Models.CustomerModel>();
+                var customer = customers.FirstOrDefault(p => p.custid == (long)selectedOp.custid);
+                if (customer != null)
+                {
+                    var name = !string.IsNullOrWhiteSpace(customer.name)
+                        ? customer.name.Trim()
+                        : (!string.IsNullOrWhiteSpace(customer.namewithinitials)
+                            ? customer.namewithinitials.Trim()
+                            : fallbackName);
+                    var initial = customer.initial?.Trim().TrimEnd('.');
+                    if (!string.IsNullOrWhiteSpace(initial))
+                    {
+                        if (name.EndsWith($" {initial}", StringComparison.OrdinalIgnoreCase))
+                            return name;
+                        if (name.StartsWith($"{initial} ", StringComparison.OrdinalIgnoreCase))
+                            name = name.Substring(initial.Length).Trim();
+                        return $"{name} {initial}";
+                    }
+                    return name;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[AutoBillOp] Patient master lookup failed: {ex.Message}");
+        }
+
+        return fallbackName;
+    }
+
     private async Task<(bool Success, string Message)> ExecuteAutoBillSingleAsync(string opIdStr, string effTenant, string effToken, int userCode)
     {
         var activeShift = CurrentCounterOpenShift;
+        var selectedOp = allUnbilledList.FirstOrDefault(x =>
+            string.Equals(x.op_id.ToString(), opIdStr, StringComparison.OrdinalIgnoreCase));
+        var patientName = await ResolveAutoBillPatientNameAsync(selectedOp, effTenant, effToken);
 
         // Determine branch code to send
         // Priority 1: If open shift has a bhcode > 0, send that
@@ -1450,7 +1510,8 @@
             op_id = opIdStr,
             enteredbhcode = branchToSend,
             cntcode = selectedCounterCode,
-            usercode = userCode
+            usercode = userCode,
+            patient_name = patientName
         };
 
         var (success, message, raw) = await HmsBillingService.AutoBillOpAsync(request, effTenant, effToken);

@@ -227,6 +227,7 @@ namespace Booking.Models
         public class DirectWalkinRequest
         {
             public decimal custid { get; set; }
+            public string? patient_name { get; set; }
             public int? dcode { get; set; }           // null if patient doesn't know which doctor
             public int? duty_dcode { get; set; }      // assigned at reception if no dcode
             public int? department_code { get; set; }
@@ -293,6 +294,7 @@ namespace Booking.Models
         public class DressingRegistrationRequest
         {
             public decimal custid { get; set; }
+            public string? patient_name { get; set; }
             public int dcode { get; set; }
             public int? department_code { get; set; }
 
@@ -341,6 +343,7 @@ namespace Booking.Models
         public class ComboRegistrationRequest
         {
             public decimal custid { get; set; }
+            public string? patient_name { get; set; }
             public int dcode { get; set; }
             public int? department_code { get; set; }
 
