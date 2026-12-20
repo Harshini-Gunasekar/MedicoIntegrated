@@ -120,7 +120,7 @@ else
             <table class="cm-table">
                 <thead>
                     <tr>
-                        <th style="width: 70px;">S.NO</th>
+                        <th style="width: 100px;">DISPLAY NO.</th>
                         <th>STATUS NAME</th>
                         <th>DISPLAY NAME</th>
                         <th style="width: 140px; text-align: center;">STATUS</th>
@@ -143,10 +143,10 @@ else
                     }
                     else if (FilteredStatuses.Any())
                     {
-                        @foreach (var (item, index) in PaginatedStatuses.Select((s, i) => (s, i)))
+                        @foreach (var item in PaginatedStatuses)
                         {
                             <tr>
-                                <td class="col-orderno">@(((currentPage - 1) * pageSize) + index + 1)</td>
+                                <td class="col-orderno">@GetDisplayOrder(item)</td>
                                 <td class="col-name">
                                     <div class="d-flex align-items-center gap-2">
                                         <i class="bi bi-tag-fill text-primary opacity-75"></i>
@@ -274,6 +274,15 @@ else
                     }
                 </div>
 
+                <div class="cm-field-group">
+                    <label class="cm-label">Display Order <span style="color: #ef4444;">*</span></label>
+                    <input type="number" min="1" class="cm-input" @bind="currentStatus.display_no" />
+                    @if (showValidation && currentStatus.display_no < 1)
+                    {
+                        <span class="text-danger" style="font-size: 0.75rem;">Display Order must be greater than zero.</span>
+                    }
+                </div>
+
                 <!-- Active Toggle -->
                 <div class="cm-field-group">
                     <label class="cm-label">Active State</label>
@@ -368,6 +377,8 @@ else
     private bool showValidation = false;
     private bool isDisplayNameCustomized = false;
     private OpStatusMasterModel currentStatus = new();
+    private string originalStatusName = string.Empty;
+    private bool originalStatusActive;
 
     private bool showDeleteConfirm = false;
     private OpStatusMasterModel? itemToDelete;
@@ -396,7 +407,18 @@ else
             .Where(s => !activeOnly || s.is_active)
             .Where(s => string.IsNullOrWhiteSpace(searchQuery) || 
                         (s.status_name?.Contains(searchQuery, StringComparison.OrdinalIgnoreCase) ?? false) ||
-                        (s.display_status_name?.Contains(searchQuery, StringComparison.OrdinalIgnoreCase) ?? false));
+                        (s.display_status_name?.Contains(searchQuery, StringComparison.OrdinalIgnoreCase) ?? false))
+            .OrderBy(GetDisplayOrder)
+            .ThenBy(s => s.status_name, StringComparer.OrdinalIgnoreCase);
+
+    private static int GetDisplayOrder(OpStatusMasterModel status) =>
+        status.display_no > 0 ? status.display_no : status.sort_order;
+
+    private static string CreateStatusCode(string statusName) =>
+        string.Join("_", statusName.Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries)).ToUpperInvariant();
+
+    private static string GetStatusCode(OpStatusMasterModel status) =>
+        string.IsNullOrWhiteSpace(status.status_key) ? CreateStatusCode(status.status_name) : status.status_key;
 
     private int TotalPages => Math.Max(1, (int)Math.Ceiling((double)FilteredStatuses.Count() / pageSize));
 
@@ -523,8 +545,11 @@ else
             is_active = true,
             usercode = GetEffectiveUserCode(),
             status_name = string.Empty,
-            display_status_name = string.Empty
+            display_status_name = string.Empty,
+            display_no = statusList.Select(GetDisplayOrder).Where(order => order > 0).DefaultIfEmpty(0).Max() + 1
         };
+        originalStatusName = string.Empty;
+        originalStatusActive = true;
         isDisplayNameCustomized = false;
         isEditMode = false;
         showValidation = false;
@@ -546,6 +571,7 @@ else
             op_status_id = item.op_status_id,
             status_name = item.status_name,
             display_status_name = dispName,
+            display_no = GetDisplayOrder(item),
             is_active = item.is_active,
             tenant_code = item.tenant_code,
             usercode = item.usercode ?? GetEffectiveUserCode(),
@@ -556,6 +582,8 @@ else
             created_at = item.created_at,
             updated_at = item.updated_at
         };
+        originalStatusName = item.status_name;
+        originalStatusActive = item.is_active;
         isDisplayNameCustomized = !string.IsNullOrWhiteSpace(item.display_status_name) &&
                                   !item.display_status_name.Equals(item.status_name, StringComparison.OrdinalIgnoreCase);
         isEditMode = true;
@@ -579,6 +607,9 @@ else
         }
         .Where(name => !string.IsNullOrWhiteSpace(name))
         .Distinct(StringComparer.OrdinalIgnoreCase);
+        var candidateCode = string.IsNullOrWhiteSpace(currentStatus.status_key)
+            ? CreateStatusCode(currentStatus.status_name)
+            : currentStatus.status_key;
 
         return statusList.Any(existing =>
         {
@@ -588,9 +619,10 @@ else
                   string.Equals(existing.status_key, currentStatus.status_key, StringComparison.OrdinalIgnoreCase)));
             if (isCurrent) return false;
 
-            return candidateNames.Any(candidate =>
-                string.Equals(existing.status_name, candidate, StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(existing.display_status_name, candidate, StringComparison.OrdinalIgnoreCase));
+            return string.Equals(GetStatusCode(existing), candidateCode, StringComparison.OrdinalIgnoreCase) ||
+                   candidateNames.Any(candidate =>
+                       string.Equals(existing.status_name, candidate, StringComparison.OrdinalIgnoreCase) ||
+                       string.Equals(existing.display_status_name, candidate, StringComparison.OrdinalIgnoreCase));
         });
     }
 
@@ -605,6 +637,12 @@ else
         if (string.IsNullOrWhiteSpace(currentStatus.display_status_name))
         {
             currentStatus.display_status_name = currentStatus.status_name.Trim();
+        }
+        if (currentStatus.display_no < 1)
+        {
+            showValidation = true;
+            ToastService.ShowWarning("Please enter a valid Display Order.");
+            return;
         }
         if (HasDuplicateTenantStatusName())
         {
@@ -631,21 +669,41 @@ else
                     _ => string.Empty
                 };
 
+            var statusCode = !string.IsNullOrWhiteSpace(statusKey)
+                ? statusKey
+                : CreateStatusCode(currentStatus.status_name);
+
             bool ok;
-            if (isEditMode && !string.IsNullOrWhiteSpace(statusKey))
+            if (isEditMode)
             {
-                ok = await StatusService.SaveDisplayStatusAsync(
-                    statusKey,
+                ok = await StatusService.UpdateStatusAsync(
+                    currentStatus.op_status_id,
                     currentStatus.display_status_name.Trim(),
+                    currentStatus.display_no,
                     GetEffectiveUserCode());
-            }
-            else if (isEditMode)
-            {
-                ok = await StatusService.UpdateStatusAsync(currentStatus.op_status_id, currentStatus.status_name.Trim(), currentStatus.is_active, GetEffectiveUserCode());
+                if (ok && (currentStatus.is_active != originalStatusActive ||
+                           (!currentStatus.is_fixed && !string.Equals(currentStatus.status_name.Trim(), originalStatusName, StringComparison.Ordinal))))
+                {
+                    ok = await StatusService.SaveStatusAsync(new OpStatusSaveRequest
+                    {
+                        status_code = statusCode,
+                        status_name = currentStatus.status_name.Trim(),
+                        display_status_name = currentStatus.display_status_name.Trim(),
+                        display_no = currentStatus.display_no,
+                        is_active = currentStatus.is_active,
+                        usercode = GetEffectiveUserCode()
+                    });
+                }
             }
             else
             {
-                ok = await StatusService.CreateStatusAsync(currentStatus.status_name.Trim(), currentStatus.is_active, GetEffectiveUserCode());
+                ok = await StatusService.CreateStatusAsync(
+                    statusCode,
+                    currentStatus.status_name.Trim(),
+                    currentStatus.display_status_name.Trim(),
+                    currentStatus.display_no,
+                    currentStatus.is_active,
+                    GetEffectiveUserCode());
             }
 
             if (ok)
@@ -678,7 +736,15 @@ else
         }
 
         bool newStatus = !item.is_active;
-        bool ok = await StatusService.UpdateStatusAsync(item.op_status_id, item.status_name, newStatus, GetEffectiveUserCode());
+        bool ok = await StatusService.SaveStatusAsync(new OpStatusSaveRequest
+        {
+            status_code = GetStatusCode(item),
+            status_name = item.status_name,
+            display_status_name = item.display_status_name,
+            display_no = GetDisplayOrder(item),
+            is_active = newStatus,
+            usercode = GetEffectiveUserCode()
+        });
         if (ok)
         {
             await LoadStatusesAsync();
@@ -720,7 +786,7 @@ else
         isSaving = true;
         try
         {
-            bool ok = await StatusService.DeleteStatusAsync(itemToDelete.op_status_id);
+            bool ok = await StatusService.DeleteStatusAsync(GetStatusCode(itemToDelete));
             if (ok)
             {
                 ToastService.ShowSuccess("OP status deleted successfully.");

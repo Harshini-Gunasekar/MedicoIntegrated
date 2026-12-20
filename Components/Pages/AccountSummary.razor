@@ -171,6 +171,8 @@
                              @onkeydown="e => OnBillAmountMetricKeyDown(e, BillingSection.Op, BillingAmountType.Balance)">
                             <span>Balance</span><strong>@Money(HospitalBalanceAmount)</strong>
                         </div>
+                        <div class="account-summary-unbilled-metric"><span>Unbilled Count</span><strong>@opUnbilledCount</strong></div>
+                        <div class="account-summary-unbilled-metric"><span>Unbilled Amount</span><strong>@Money(opUnbilledAmount)</strong></div>
                     </div>
                     <h3>Collected Amount by paymode</h3>
                     <table class="account-summary-paymode-table">
@@ -254,6 +256,10 @@
                              @onkeydown="e => OnBillAmountMetricKeyDown(e, BillingSection.Ip, BillingAmountType.Balance)">
                             <span>Balance</span><strong>@Money(HospitalIpBalanceAmount)</strong>
                         </div>
+                    </div>
+                    <div class="account-summary-billing-metrics account-summary-secondary-metrics account-summary-ip-unbilled-metrics">
+                        <div class="account-summary-unbilled-metric"><span>Unbilled Count</span><strong>@ipUnbilledCount</strong></div>
+                        <div class="account-summary-unbilled-metric"><span>Unbilled Amount</span><strong>@Money(ipUnbilledAmount)</strong></div>
                     </div>
                     <div class="account-summary-advance-adjustments">
                         <div><span>Advance Deposited</span><strong>@Money(HospitalIpAdvanceDeposited)</strong></div>
@@ -514,6 +520,10 @@
     private bool isLoading;
     private bool hasViewRight = true;
     private bool hasLoadedData;
+    private int opUnbilledCount;
+    private double opUnbilledAmount;
+    private int ipUnbilledCount;
+    private double ipUnbilledAmount;
 
     private bool IsAdmin => UserPermissionHelper.IsAdmin(null, TenantState);
     private string PharmacyDataError => pharmacySalesReturnError;
@@ -1136,10 +1146,18 @@
                 json,
                 out var loadedCashAdviceDetails,
                 out var loadedDoctorCashAdvice,
-                out var loadedDoctorCashAdviceAmount);
+                out var loadedDoctorCashAdviceAmount,
+                out var loadedOpUnbilledCount,
+                out var loadedOpUnbilledAmount,
+                out var loadedIpUnbilledCount,
+                out var loadedIpUnbilledAmount);
             cashAdviceDetails = loadedCashAdviceDetails;
             doctorCashAdvice = loadedDoctorCashAdvice;
             doctorCashAdviceAmount = loadedDoctorCashAdviceAmount;
+            opUnbilledCount = loadedOpUnbilledCount;
+            opUnbilledAmount = loadedOpUnbilledAmount;
+            ipUnbilledCount = loadedIpUnbilledCount;
+            ipUnbilledAmount = loadedIpUnbilledAmount;
 
             pharmacySalesReturnError = "";
             await LoadPharmacySalesReturnsAsync();
@@ -1176,11 +1194,19 @@
         string json,
         out List<HmsFastCollectionPaymode> cashAdviceDetails,
         out HmsFastCollectionDoctorCashAdvice? doctorCashAdvice,
-        out double? doctorCashAdviceAmount)
+        out double? doctorCashAdviceAmount,
+        out int opUnbilledCount,
+        out double opUnbilledAmount,
+        out int ipUnbilledCount,
+        out double ipUnbilledAmount)
     {
         cashAdviceDetails = new();
         doctorCashAdvice = null;
         doctorCashAdviceAmount = null;
+        opUnbilledCount = 0;
+        opUnbilledAmount = 0;
+        ipUnbilledCount = 0;
+        ipUnbilledAmount = 0;
         using var document = JsonDocument.Parse(json);
         var root = document.RootElement;
 
@@ -1220,6 +1246,16 @@
         {
             throw new JsonException("Fast collection summary returned an unsupported response shape.");
         }
+
+        var opUnbilled = GetDepartmentUnbilledSummary(root, department =>
+            !IsIpCategory(department) &&
+            !IsPharmacyCategory(department) &&
+            !IsSalesReturnCategory(department));
+        var ipUnbilled = GetDepartmentUnbilledSummary(root, IsIpCategory);
+        opUnbilledCount = opUnbilled.Count;
+        opUnbilledAmount = opUnbilled.Amount;
+        ipUnbilledCount = ipUnbilled.Count;
+        ipUnbilledAmount = ipUnbilled.Amount;
 
         var fastSummary = JsonSerializer.Deserialize<HmsFastCollectionSummaryResponse>(
             root.GetRawText(),
@@ -1439,6 +1475,36 @@
                property.Value.TryGetDouble(out var amount)
             ? amount
             : null;
+    }
+
+    private static (int Count, double Amount) GetDepartmentUnbilledSummary(
+        JsonElement root,
+        Func<string?, bool> matchesDepartment)
+    {
+        var departments = FindJsonProperty(root, "department_summary");
+        if (!departments.HasValue || departments.Value.ValueKind != JsonValueKind.Array)
+        {
+            return (0, 0);
+        }
+
+        var count = 0;
+        var amount = 0d;
+        foreach (var department in departments.Value.EnumerateArray())
+        {
+            var name = FindJsonProperty(department, "dept");
+            var departmentName = name.HasValue && name.Value.ValueKind == JsonValueKind.String
+                ? name.Value.GetString()
+                : null;
+            if (!matchesDepartment(departmentName))
+            {
+                continue;
+            }
+
+            count += (int)(GetJsonNumber(department, "unbilled_count") ?? 0);
+            amount += GetJsonNumber(department, "unbilled_amount") ?? 0;
+        }
+
+        return (count, amount);
     }
 
     private static List<HmsOpPaymodeAmount> FindAdvanceDepositedPaymodes(JsonElement element)

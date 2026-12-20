@@ -27,6 +27,7 @@ namespace LabCare.Models
 
 
         public bool lockresult { get; set; }
+        public bool onetimeuse { get; set; }
         public bool locksms { get; set; }
         public bool? deleted { get; set; }
         public int? usercode { get; set; }

@@ -33,6 +33,8 @@ namespace Booking.Models
 
         public bool lockresult { get; set; }
 
+        public bool onetimeuse { get; set; }
+
         public bool? locksms { get; set; }
 
         public bool textcontent { get; set; }

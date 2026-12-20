@@ -23,7 +23,7 @@ namespace Booking.Models
 
         public bool deleted { get; set; } = false;
 
-        public int usercode { get; set; } = 1;
+        public int? usercode { get; set; } = 1;
 
         public int computercode { get; set; } = 1;
 

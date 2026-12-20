@@ -763,7 +763,8 @@
                     <div style="display: flex; gap: 0.5rem; align-items: flex-start;">
                         <div class="autocomplete-search-wrapper" style="flex: 1;">
                             <input type="text" class="billing-input" placeholder="Type test name or short code (e.g. CBC)..."
-                                   @ref="testSearchInput" @bind="testSearchQuery" @bind:event="oninput" @onkeyup="OnTestSearchKeyUp" @onkeydown="OnTestSearchKeyDown" />
+                                   @ref="testSearchInput" @bind="testSearchQuery" @bind:event="oninput" @onkeyup="OnTestSearchKeyUp" @onkeydown="OnTestSearchKeyDown"
+                                   disabled="@savingOneTimeTest" />
                         @if (showTestDropdown && filteredTestMasters.Count > 0)
                         {
                             <div class="autocomplete-dropdown">
@@ -787,6 +788,10 @@
                             </div>
                         }
                         </div>
+                        <input type="number" class="billing-input" style="width: 145px; flex: 0 0 145px;"
+                               min="0.01" step="0.01" placeholder="Amount (₹)" aria-label="Test amount"
+                               @bind="quickTestAmount" @bind:event="oninput" @onkeydown="OnTestAmountKeyDown"
+                               disabled="@savingOneTimeTest" />
                         @if (!string.IsNullOrEmpty(billModel.op_id) || billModel.ip_id != null || billModel.custid > 0)
                         {
                             <button type="button" class="btn-save" style="font-weight: 600; white-space: nowrap; display: flex; align-items: center; gap: 0.5rem; padding: 0 1rem; color: white; background: linear-gradient(135deg, #4f46e5, #4338ca); border: none; border-radius: 6px; height: 38px; box-shadow: 0 2px 4px rgba(79, 70, 229, 0.2);" @onclick="OpenUnbilledModal" disabled="@loadingUnbilled">
@@ -2079,19 +2084,10 @@
 
             if (RoleService.IsPermissionsLoaded)
             {
-                return RoleService.HasRoleId(1040) ||
-                       RoleService.HasAction("Billing Portal", "Auto Bill OP", "Create");
+                return RoleService.HasRoleId(1104);
             }
 
-            var rights = Booking.Helpers.UserPermissionHelper.GetRights(
-                null,
-                TenantState,
-                TenantState?.UserRightsList?.ToList(),
-                "Auto Bill OP",
-                "AutoBill OP",
-                "Auto Bill",
-                "AutoBillOpRequest");
-            return rights.Add;
+            return false;
         }
     }
 
@@ -2274,9 +2270,16 @@
     private string TenantCode = "";
     private string AuthToken = "";
     private int activeUserCode = 0;
+    private bool focusTestSearchAfterSave;
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        if (focusTestSearchAfterSave)
+        {
+            focusTestSearchAfterSave = false;
+            await testSearchInput.FocusAsync();
+        }
+
         if (firstRender)
         {
             try
@@ -2840,6 +2843,8 @@
 
     private string testSearchQuery = string.Empty;
     private bool showTestDropdown = false;
+    private decimal? quickTestAmount;
+    private bool savingOneTimeTest;
     private List<item_master> allItems = new();            // kept for case-sheet auto-load fallback
     private List<item_master> filteredItems = new();
     private List<test_master> allTestMasters = new();      // live test_master data (primary source)
@@ -4798,6 +4803,24 @@
 
     private async Task OnTestSearchKeyDown(KeyboardEventArgs e)
     {
+        if (e.Key == "Enter" || e.Key == "NumpadEnter")
+        {
+            if (savingOneTimeTest) return;
+
+            if (showTestDropdown && filteredTestMasters.Count > 0)
+            {
+                if (activeTestIndex >= 0 && activeTestIndex < filteredTestMasters.Count)
+                {
+                    await SelectTestMaster(filteredTestMasters[activeTestIndex]);
+                    activeTestIndex = -1;
+                }
+                return;
+            }
+
+            await AddOneTimeTestAsync();
+            return;
+        }
+
         if (!showTestDropdown || filteredTestMasters.Count == 0) return;
 
         if (e.Key == "ArrowDown")
@@ -4822,18 +4845,101 @@
                 activeTestIndex = filteredTestMasters.Count - 1;
             }
         }
-        else if (e.Key == "Enter" || e.Key == "NumpadEnter")
-        {
-            if (activeTestIndex >= 0 && activeTestIndex < filteredTestMasters.Count)
-            {
-                await SelectTestMaster(filteredTestMasters[activeTestIndex]);
-                activeTestIndex = -1;
-            }
-        }
         else if (e.Key == "Escape")
         {
             showTestDropdown = false;
             activeTestIndex = -1;
+        }
+    }
+
+    private async Task OnTestAmountKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" || e.Key == "NumpadEnter")
+        {
+            await AddOneTimeTestAsync();
+        }
+    }
+
+    private async Task AddOneTimeTestAsync()
+    {
+        var testName = testSearchQuery.Trim();
+        if (string.IsNullOrWhiteSpace(testName))
+        {
+            return;
+        }
+
+        if (filteredTestMasters.Count > 0)
+        {
+            return;
+        }
+
+        if (!quickTestAmount.HasValue || quickTestAmount.Value <= 0)
+        {
+            ToastService.ShowWarning("Enter a valid amount to add a new test.");
+            return;
+        }
+
+        savingOneTimeTest = true;
+        try
+        {
+            var newTest = new test_master
+            {
+                name = testName,
+                shortname = testName,
+                qty = "1",
+                amount = (double)quickTestAmount.Value,
+                gcode = 591,
+                ttid = 25,
+                lockresult = true,
+                onetimeuse = true,
+                deleted = false,
+                ispackage = false,
+                usercode = activeUserCode > 0 ? activeUserCode : (TenantState.UserCode > 0 ? TenantState.UserCode : 1),
+                computercode = 1,
+                tenant_code = TenantState.TenantCode,
+                entereddate = DateTimeOffset.Now,
+                ibsdate = DateTimeOffset.Now
+            };
+            var insertDto = new TestInsertDto
+            {
+                TestMaster = newTest,
+                ResultRows = new()
+            };
+
+            await LabCareTestSvc.InsertTestAsync(insertDto);
+            if (newTest.tcode <= 0)
+            {
+                var matchingTests = await LabCareTestSvc.GetAllTestsAsync(testName);
+                var persistedTest = matchingTests
+                    .Where(test => string.Equals(test.name?.Trim(), testName, StringComparison.OrdinalIgnoreCase))
+                    .OrderByDescending(test => test.tcode)
+                    .FirstOrDefault();
+                if (persistedTest == null)
+                {
+                    ToastService.ShowError("The test was saved, but its test code could not be retrieved. Refresh the test list before retrying.");
+                    return;
+                }
+
+                newTest.tcode = persistedTest.tcode;
+            }
+
+            if (!allTestMasters.Any(test => test.tcode == newTest.tcode))
+            {
+                allTestMasters.Add(newTest);
+            }
+
+            savingOneTimeTest = false;
+            focusTestSearchAfterSave = true;
+            await SelectTestMaster(newTest);
+            ToastService.ShowSuccess($"'{testName}' was added as a one-time test.");
+        }
+        catch (Exception ex)
+        {
+            ToastService.ShowError($"Unable to save the one-time test: {ex.Message}");
+        }
+        finally
+        {
+            savingOneTimeTest = false;
         }
     }
 
@@ -4869,6 +4975,7 @@
 
         billModel.items.Add(row);
         testSearchQuery = string.Empty;
+        quickTestAmount = null;
         showTestDropdown = false;
 
         RecalculateTotals();

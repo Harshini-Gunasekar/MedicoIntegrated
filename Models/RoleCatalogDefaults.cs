@@ -457,6 +457,14 @@ namespace Booking.Models
 
             // Billing Portal - User Collection Summary
             new RolePermissionItem { Role_id = 1103, Main_module = "Billing Portal", Sub_module = "User Collection Summary", Module = "View", Product_id = "MEDICO_APP" },
+
+            // Billing Portal - Auto Bill OP move-to-cash action
+            new RolePermissionItem { Role_id = 1104, Main_module = "Billing Portal", Sub_module = "Auto Bill OP", Module = "Move to Cash", Product_id = "MEDICO_APP" },
+
+            // Pharmacy - Due Collection
+            new RolePermissionItem { Role_id = 1105, Main_module = "Pharmacy", Sub_module = "Due Collection", Module = "View", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1106, Main_module = "Pharmacy", Sub_module = "Due Collection", Module = "Create", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1107, Main_module = "Pharmacy", Sub_module = "Due Collection", Module = "Delete", Product_id = "MEDICO_APP" },
         };
     }
 }

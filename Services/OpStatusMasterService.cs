@@ -76,8 +76,9 @@ namespace Booking.Services
                         throw new JsonException("The OP status API returned an invalid list.");
                     }
 
-                    foreach (var status in legacyStatuses)
+                    for (var index = 0; index < legacyStatuses.Count; index++)
                     {
+                        var status = legacyStatuses[index];
                         if (string.IsNullOrWhiteSpace(status.status_key))
                         {
                             status.status_key = NormalizeStatusCode(status.status_name);
@@ -85,6 +86,10 @@ namespace Booking.Services
                         if (string.IsNullOrWhiteSpace(status.display_status_name))
                         {
                             status.display_status_name = status.status_name;
+                        }
+                        if (status.display_no <= 0)
+                        {
+                            status.display_no = status.sort_order > 0 ? status.sort_order : index + 1;
                         }
                     }
                     return legacyStatuses;
@@ -115,7 +120,8 @@ namespace Booking.Services
                                 !string.Equals(displayName, statusName, StringComparison.OrdinalIgnoreCase),
                             is_fixed = status.is_fixed ?? true,
                             is_active = status.is_active ?? true,
-                            sort_order = status.sort_order ?? index + 1,
+                            sort_order = status.sort_order ?? status.display_no ?? index + 1,
+                            display_no = status.display_no ?? status.sort_order ?? index + 1,
                             tenant_code = status.tenant_code,
                             usercode = status.usercode,
                             created_at = status.created_at ?? default,
@@ -133,20 +139,13 @@ namespace Booking.Services
             }
         }
 
-        public async Task<bool> SaveDisplayStatusAsync(string statusCode, string displayStatusName, int? usercode)
+        public async Task<bool> SaveStatusAsync(OpStatusSaveRequest status)
         {
-            var code = NormalizeStatusCode(statusCode);
-
             try
             {
                 var request = new HttpRequestMessage(HttpMethod.Post, "api/OpStatusMaster/save")
                 {
-                    Content = JsonContent.Create(new
-                    {
-                        status_code = code,
-                        display_status_name = displayStatusName,
-                        usercode
-                    })
+                    Content = JsonContent.Create(status)
                 };
                 EnsureTenantHeader(request);
 
@@ -155,53 +154,47 @@ namespace Booking.Services
             }
             catch (Exception ex)
             {
-                Console.WriteLine($"[OpStatusMasterService] Error saving OP status display name: {ex.Message}");
+                Console.WriteLine($"[OpStatusMasterService] Error saving OP status: {ex.Message}");
                 return false;
             }
         }
 
-        public async Task<bool> CreateStatusAsync(string statusName, bool isActive, int? usercode)
+        public Task<bool> CreateStatusAsync(
+            string statusCode,
+            string statusName,
+            string displayStatusName,
+            int displayNo,
+            bool isActive,
+            int? usercode)
         {
-            try
+            return SaveStatusAsync(new OpStatusSaveRequest
             {
-                var body = new
-                {
-                    status_name = statusName,
-                    is_active = isActive,
-                    usercode = usercode ?? 5
-                };
-
-                var request = new HttpRequestMessage(HttpMethod.Post, "api/OpStatusMaster/create")
-                {
-                    Content = JsonContent.Create(body)
-                };
-                EnsureTenantHeader(request);
-
-                var response = await _http.SendAsync(request);
-                return response.IsSuccessStatusCode;
-            }
-            catch (Exception ex)
-            {
-                Console.WriteLine($"[OpStatusMasterService] Error creating OP status: {ex.Message}");
-                return false;
-            }
+                status_code = NormalizeStatusCode(statusCode),
+                status_name = statusName,
+                display_status_name = displayStatusName,
+                display_no = displayNo,
+                is_active = isActive,
+                usercode = usercode
+            });
         }
 
-        public async Task<bool> UpdateStatusAsync(int opStatusId, string statusName, bool isActive, int? usercode)
+        public async Task<bool> UpdateStatusAsync(
+            int opStatusId,
+            string displayStatusName,
+            int displayNo,
+            int? usercode)
         {
             try
             {
-                var body = new
-                {
-                    op_status_id = opStatusId,
-                    status_name = statusName,
-                    is_active = isActive,
-                    usercode = usercode ?? 5
-                };
-
                 var request = new HttpRequestMessage(HttpMethod.Post, "api/OpStatusMaster/update")
                 {
-                    Content = JsonContent.Create(body)
+                    Content = JsonContent.Create(new OpStatusUpdateRequest
+                    {
+                        op_status_id = opStatusId,
+                        display_status_name = displayStatusName,
+                        display_no = displayNo,
+                        usercode = usercode
+                    })
                 };
                 EnsureTenantHeader(request);
 
@@ -215,11 +208,13 @@ namespace Booking.Services
             }
         }
 
-        public async Task<bool> DeleteStatusAsync(int opStatusId)
+        public async Task<bool> DeleteStatusAsync(string statusCode)
         {
             try
             {
-                var request = new HttpRequestMessage(HttpMethod.Post, $"api/OpStatusMaster/delete?op_status_id={opStatusId}");
+                var request = new HttpRequestMessage(
+                    HttpMethod.Post,
+                    $"api/OpStatusMaster/delete/{Uri.EscapeDataString(NormalizeStatusCode(statusCode))}");
                 EnsureTenantHeader(request);
 
                 var response = await _http.SendAsync(request);
