@@ -179,6 +179,7 @@ namespace Booking.Models
         public bool? auto_route_billing_after_register { get; set; } = false;
         public bool? show_dob_address_in_quick_register { get; set; } = false;
         public bool? show_all_status_patients { get; set; } = false;
+        [System.Text.Json.Serialization.JsonConverter(typeof(FlexibleNullableBoolConverter))]
         public bool? op_status_order_start_with_booking { get; set; } = false;
         public bool? use_inventory_billno_sequence { get; set; } = true;
         public string? inventory_bill_seq_mode { get; set; } = "OLD";

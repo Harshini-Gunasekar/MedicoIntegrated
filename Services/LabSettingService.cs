@@ -32,6 +32,19 @@ namespace Booking.Services
             _session = session;
         }
 
+        private static bool? ParseFlexibleSettingBoolean(string? value)
+        {
+            if (bool.TryParse(value, out var booleanValue))
+            {
+                return booleanValue;
+            }
+            if (int.TryParse(value, out var numericValue))
+            {
+                return numericValue != 0;
+            }
+            return null;
+        }
+
         public event Action? OnSettingsChanged;
 
         public void ClearCache()
@@ -60,8 +73,71 @@ namespace Booking.Services
                 {
                     url += $"?bh_code={bhCode.Value}";
                 }
-                var list = await _http.GetFromJsonAsync<List<LabSettingModel>>(url);
-                var setting = list?.FirstOrDefault() ?? new LabSettingModel();
+                using var response = await _http.GetAsync(url);
+                response.EnsureSuccessStatusCode();
+                var responseJson = await response.Content.ReadAsStringAsync();
+
+                using var document = System.Text.Json.JsonDocument.Parse(responseJson);
+                var settingJson = document.RootElement.ValueKind == System.Text.Json.JsonValueKind.Array
+                    ? document.RootElement.EnumerateArray().FirstOrDefault()
+                    : document.RootElement;
+                System.Text.Json.JsonElement dataElement = default;
+                var hasDataElement = false;
+                if (settingJson.ValueKind == System.Text.Json.JsonValueKind.Object)
+                {
+                    foreach (var property in settingJson.EnumerateObject())
+                    {
+                        if (!string.Equals(property.Name, "data", StringComparison.OrdinalIgnoreCase))
+                        {
+                            continue;
+                        }
+                        dataElement = property.Value;
+                        hasDataElement = true;
+                        break;
+                    }
+                }
+                if (hasDataElement)
+                {
+                    settingJson = dataElement.ValueKind == System.Text.Json.JsonValueKind.Array
+                        ? dataElement.EnumerateArray().FirstOrDefault()
+                        : dataElement;
+                }
+
+                var jsonOptions = new System.Text.Json.JsonSerializerOptions
+                {
+                    PropertyNameCaseInsensitive = true
+                };
+                var setting = settingJson.ValueKind == System.Text.Json.JsonValueKind.Object
+                    ? System.Text.Json.JsonSerializer.Deserialize<LabSettingModel>(settingJson.GetRawText(), jsonOptions) ?? new LabSettingModel()
+                    : new LabSettingModel();
+
+                if (settingJson.ValueKind == System.Text.Json.JsonValueKind.Object)
+                {
+                    foreach (var property in settingJson.EnumerateObject())
+                    {
+                        var normalizedName = new string(property.Name
+                            .Where(char.IsLetterOrDigit)
+                            .Select(char.ToLowerInvariant)
+                            .ToArray());
+                        if (normalizedName != "opstatusorderstartwithbooking"
+                            && normalizedName != "opstatusorderstartwithbooked"
+                            && normalizedName != "opstatusorderstartswithbooking"
+                            && normalizedName != "opstatusorderstartswithbooked")
+                        {
+                            continue;
+                        }
+
+                        setting.op_status_order_start_with_booking = property.Value.ValueKind switch
+                        {
+                            System.Text.Json.JsonValueKind.True => true,
+                            System.Text.Json.JsonValueKind.False => false,
+                            System.Text.Json.JsonValueKind.Number when property.Value.TryGetInt32(out var number) => number != 0,
+                            System.Text.Json.JsonValueKind.String => ParseFlexibleSettingBoolean(property.Value.GetString()),
+                            _ => setting.op_status_order_start_with_booking
+                        };
+                        break;
+                    }
+                }
                 
                 // Keep the tenant's saved database values if present; only default if null
                 if (!setting.show_all_customers.HasValue) setting.show_all_customers = true;

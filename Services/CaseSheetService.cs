@@ -1213,6 +1213,32 @@ namespace Booking.Services
                 new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
         }
 
+        public async Task<CaseSheetReferralViewModel?> GetCaseSheetReferralByIpAsync(Guid ipId)
+        {
+            if (ipId == Guid.Empty) return null;
+
+            using var response = await GetClient().GetAsync(
+                $"api/CaseSheet/referral/get?ip_id={Uri.EscapeDataString(ipId.ToString())}");
+            var responseBody = await response.Content.ReadAsStringAsync();
+            if (response.StatusCode == System.Net.HttpStatusCode.NoContent ||
+                response.StatusCode == System.Net.HttpStatusCode.NotFound)
+            {
+                return null;
+            }
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new HttpRequestException(
+                    $"Unable to load case-sheet referral ({(int)response.StatusCode}): {responseBody}",
+                    null,
+                    response.StatusCode);
+            }
+            if (string.IsNullOrWhiteSpace(responseBody)) return null;
+
+            return System.Text.Json.JsonSerializer.Deserialize<CaseSheetReferralViewModel>(
+                responseBody,
+                new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+        }
+
         public async Task<CaseSheetReferralViewModel?> SaveCaseSheetReferralAsync(SaveCaseSheetReferralRequest request)
         {
             ArgumentNullException.ThrowIfNull(request);

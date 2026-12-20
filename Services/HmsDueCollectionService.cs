@@ -1027,25 +1027,34 @@ namespace Booking.Services
         }
 
         public async Task<(List<HmsAdvancePatientItem> data, PatientDepositsSummary summary)> GetPatientDepositsAsync(
-            string balanceStatus = "HAS_BALANCE", string? search = null, string? tenantCode = null)
+            string balanceStatus = "HAS_BALANCE", string? search = null, string? tenantCode = null,
+            DateTime? fromDate = null, DateTime? toDate = null)
         {
             var summary = new PatientDepositsSummary();
 
             // 1. Try Backend API
             try
             {
-                var reqObj = new
-                {
-                    balance_status = balanceStatus,
-                    search = search,
-                    page = 1,
-                    pagesize = 100
-                };
+                object reqObj = fromDate.HasValue && toDate.HasValue
+                    ? new
+                    {
+                        fromdate = fromDate.Value.ToString("yyyy-MM-dd"),
+                        todate = toDate.Value.ToString("yyyy-MM-dd"),
+                        page = 1,
+                        pagesize = 100
+                    }
+                    : new
+                    {
+                        balance_status = balanceStatus,
+                        search = search,
+                        page = 1,
+                        pagesize = 100
+                    };
                 var res = await _http.PostAsJsonAsync("api/HmsDueCollection/advance/patient-deposits", reqObj);
                 if (res.IsSuccessStatusCode)
                 {
                     var pRes = await res.Content.ReadFromJsonAsync<HmsPatientAdvanceDepositBackendResponse>();
-                    if (pRes?.data != null && pRes.data.Count > 0)
+                    if (pRes?.data != null)
                     {
                         var list = pRes.data.Select(x => new HmsAdvancePatientItem
                         {
@@ -1081,6 +1090,11 @@ namespace Booking.Services
             catch (Exception ex)
             {
                 Console.WriteLine($"[GetPatientDepositsAsync] API error: {ex.Message}");
+            }
+
+            if (fromDate.HasValue && toDate.HasValue)
+            {
+                return (new List<HmsAdvancePatientItem>(), summary);
             }
 
             // Fallback to GetAllAdvancePatientsAsync
