@@ -63,7 +63,7 @@ window.networkSpeedMonitor = {
         } catch (e) {
             try {
                 const start = performance.now();
-                await fetch('/favicon.ico?_t=' + Date.now(), { cache: 'no-store' });
+                await fetch('/Favicon.png?_t=' + Date.now(), { cache: 'no-store' });
                 const pingMs = Math.max(1, Math.round(performance.now() - start));
                 this.lastPing = pingMs;
                 this.notifyBlazor(true, this.lastMbps, pingMs, false);
@@ -121,7 +121,7 @@ window.networkSpeedMonitor = {
         } catch (error) {
             try {
                 const localStart = performance.now();
-                const res = await fetch('/favicon.ico?_t=' + Date.now(), { cache: 'no-store' });
+                const res = await fetch('/Favicon.png?_t=' + Date.now(), { cache: 'no-store' });
                 const blob = await res.blob();
                 const localEnd = performance.now();
                 const durationSec = Math.max(0.002, (localEnd - localStart) / 1000);

@@ -222,7 +222,7 @@ async function handleTabOrWakeResume(elapsedMs) {
     try {
         // Step 1: Probe server availability with a fast HEAD request
         try {
-            const probe = await fetch("/favicon.ico?probe=" + Date.now(), {
+            const probe = await fetch("/Favicon.png?probe=" + Date.now(), {
                 method: "HEAD",
                 cache: "no-store"
             });
@@ -324,6 +324,6 @@ setInterval(async () => {
 // Periodic lightweight keep-alive ping every 25s while active to prevent idle connection drop
 setInterval(() => {
     if (document.visibilityState === "visible" && (!reconnectModal || !reconnectModal.open)) {
-        fetch("/favicon.ico", { method: "HEAD", cache: "no-store" }).catch(() => {});
+        fetch("/Favicon.png", { method: "HEAD", cache: "no-store" }).catch(() => {});
     }
 }, 25000);
