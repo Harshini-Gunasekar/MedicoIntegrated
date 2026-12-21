@@ -1120,6 +1120,76 @@ namespace Booking.Services
             }
         }
 
+        public async Task<List<warehouse_master>> GetAllWarehousesAsync(string? tenantCode = null)
+        {
+            var effectiveTenant = !string.IsNullOrWhiteSpace(tenantCode) ? tenantCode : _session?.TenantCode;
+            var client = GetClient(effectiveTenant);
+            string[] endpoints = new[] { "api/ItemMaster/getallwarehouse", "ItemMaster/getallwarehouse" };
+
+            foreach (var endpoint in endpoints)
+            {
+                try
+                {
+                    using var response = await client.GetAsync(endpoint);
+                    if (!response.IsSuccessStatusCode)
+                    {
+                        continue;
+                    }
+
+                    var rawJson = await response.Content.ReadAsStringAsync();
+                    if (string.IsNullOrWhiteSpace(rawJson))
+                    {
+                        continue;
+                    }
+
+                    var options = new System.Text.Json.JsonSerializerOptions
+                    {
+                        PropertyNameCaseInsensitive = true
+                    };
+                    List<warehouse_master> warehouses = new();
+                    using (var document = System.Text.Json.JsonDocument.Parse(rawJson))
+                    {
+                        var root = document.RootElement;
+                        if (root.ValueKind == System.Text.Json.JsonValueKind.Array)
+                        {
+                            warehouses = System.Text.Json.JsonSerializer.Deserialize<List<warehouse_master>>(rawJson, options) ?? new();
+                        }
+                        else if (root.ValueKind == System.Text.Json.JsonValueKind.Object)
+                        {
+                            foreach (var property in root.EnumerateObject())
+                            {
+                                if (property.Value.ValueKind == System.Text.Json.JsonValueKind.Array)
+                                {
+                                    warehouses = System.Text.Json.JsonSerializer.Deserialize<List<warehouse_master>>(property.Value.GetRawText(), options) ?? new();
+                                    break;
+                                }
+                            }
+                        }
+                    }
+
+                    var activeWarehouses = warehouses.Where(x => !x.isdeleted).ToList();
+                    if (!string.IsNullOrWhiteSpace(effectiveTenant))
+                    {
+                        var tenantWarehouses = activeWarehouses
+                            .Where(x => string.IsNullOrWhiteSpace(x.tenantcode) || x.tenantcode.Equals(effectiveTenant, StringComparison.OrdinalIgnoreCase))
+                            .ToList();
+                        if (tenantWarehouses.Count > 0)
+                        {
+                            return tenantWarehouses;
+                        }
+                    }
+
+                    return activeWarehouses;
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"Error getting all warehouses from {endpoint}: {ex.Message}");
+                }
+            }
+
+            return new List<warehouse_master>();
+        }
+
         public async Task<List<OpCaseSheetDoctorNoteModel>> GetDoctorNotesAsync(
             Guid? opId,
             Guid? ipId,

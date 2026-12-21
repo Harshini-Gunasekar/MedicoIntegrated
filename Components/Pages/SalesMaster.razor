@@ -1898,9 +1898,16 @@
                                             <option value="Partial">Partial</option>
                                         </InputSelect>
                                     </div>
+                                }
+                            </div>
 
+                            @if (ShowPharmacyPaymentControls)
+                            {
+                                <div class="sales-payment-details">
                                     <div class="sales-paymode-allocation">
-                                        <label class="field-label">Payment Mode Split-up</label>
+                                        <div class="sales-paymode-heading">
+                                            <label class="field-label">Payment Mode Allocation</label>
+                                        </div>
                                         <div class="sales-paymode-rows">
                                             <div class="sales-paymode-row">
                                                 <InputSelect id="sales_paymode_select" class="form-control premium-input sales-paymode-select" @bind-Value="CurrentRequest.master.pmc1" @bind-Value:after="OnSalesPaymodeChanged">
@@ -1951,17 +1958,23 @@
                                         @if (!showPaymode3)
                                         {
                                             <button type="button" class="sales-paymode-add" @onclick="AddPaymodeAllocation">
-                                                <i class="bi bi-plus"></i> Add Paymode
+                                                <i class="bi bi-plus-lg"></i> Add Paymode Split
                                             </button>
                                         }
                                     </div>
 
-                                    <div class="field-group sales-summary-field sales-collected-field">
-                                        <label class="field-label">Collected Amount</label>
-                                        <input id="sales_collected_amount" type="text" class="form-control premium-input text-end" value="@CurrentRequest.master.collectedamount.ToString("N2")" readonly />
+                                    <div class="sales-payment-totals">
+                                        <div class="sales-payment-balance">
+                                            <span>Balance Due</span>
+                                            <strong>₹ @Math.Max(0m, CurrentRequest.master.netamount - CurrentRequest.master.collectedamount).ToString("N2")</strong>
+                                        </div>
+                                        <div class="sales-payment-total">
+                                            <span>Total Amount Paid</span>
+                                            <strong id="sales_collected_amount">₹ @CurrentRequest.master.collectedamount.ToString("N2")</strong>
+                                        </div>
                                     </div>
+                                </div>
                                 }
-                            </div>
                         </div>
 
                     </div>
@@ -2553,7 +2566,10 @@
 
     private LabSettingModel labSetting = new();
     private bool ShowPhysicalBill => labSetting?.show_physical_bill ?? LabSettingService.ShowPhysicalBillCache ?? true;
-    private bool ShowPharmacyPaymentControls => ShowPhysicalBill && (labSetting?.is_pharmacy_payment_required ?? false);
+    private bool ShowPharmacyPaymentControls =>
+        ShowPhysicalBill &&
+        (labSetting?.is_pharmacy_payment_required ?? false) &&
+        hasViewPharmacyPaymentDetailsRight;
 
     private List<sales_master> SalesList = new();
     private List<sales_master> CancelledSalesList = new();
@@ -9033,6 +9049,7 @@
     private bool hasPrintBillRight = false;
     private bool hasPreviewSalesReportRight = false;
     private bool hasPrintSalesReportRight = false;
+    private bool hasViewPharmacyPaymentDetailsRight;
 
     private void EvaluateRights()
     {
@@ -9046,6 +9063,7 @@
             hasPrintBillRight = true;
             hasPreviewSalesReportRight = true;
             hasPrintSalesReportRight = true;
+            hasViewPharmacyPaymentDetailsRight = true;
             return;
         }
 
@@ -9058,6 +9076,8 @@
             hasPrintBillRight = RoleService.HasRoleId(582) || RoleService.HasAction("Pharmacy", "Pharmacy Billing", "Print Bill Report");
             hasPreviewSalesReportRight = RoleService.HasRoleId(583) || RoleService.HasAction("Pharmacy", "Pharmacy Billing", "Preview Sales Report");
             hasPrintSalesReportRight = RoleService.HasRoleId(584) || RoleService.HasAction("Pharmacy", "Pharmacy Billing", "Print Sales Report");
+            hasViewPharmacyPaymentDetailsRight = RoleService.HasRoleId(1108) ||
+                RoleService.HasAction("Pharmacy", "Pharmacy Billing", "View Payment Details");
         }
         else
         {
@@ -9070,6 +9090,7 @@
             hasPrintBillRight = r.View;
             hasPreviewSalesReportRight = r.View;
             hasPrintSalesReportRight = r.View;
+            hasViewPharmacyPaymentDetailsRight = RoleService.HasRoleId(1108);
         }
     }
 
@@ -10402,6 +10423,7 @@
                 if (restored != null && restored.Any())
                 {
                     BillingTabs = restored.Take(MaxBillingTabs).ToList();
+                    var defaultPaymode = ShowPharmacyPaymentControls ? ActivePaymodes.FirstOrDefault() : null;
                     foreach (var tab in BillingTabs)
                     {
                         if (tab?.Request?.details != null)
@@ -10411,6 +10433,19 @@
                                 d.batchno = CleanBatchNo(d.batchno);
                             }
                         }
+
+                        if (defaultPaymode != null && IsUntouchedNewBillingTab(tab))
+                        {
+                            var master = tab.Request.master;
+                            master.paymentmode = GetPaymodeValue(defaultPaymode);
+                            master.pmc1 = GetPaymodeOptionCode(defaultPaymode);
+                            master.pmc1_amount = 0m;
+                            master.pmc2 = null;
+                            master.pmc2_amount = 0m;
+                            master.pmc3 = null;
+                            master.pmc3_amount = 0m;
+                            master.collectedamount = 0m;
+                        }
                     }
                 }
             }
@@ -10419,6 +10454,33 @@
         {
             Console.WriteLine($"[SalesMaster] Error restoring draft tabs from session: {ex.Message}");
         }
+    }
+
+    private bool IsUntouchedNewBillingTab(PharmacyBillTab? tab)
+    {
+        if (tab == null || tab.IsEdit || tab.IsSaved || tab.Request?.master == null)
+        {
+            return false;
+        }
+
+        var master = tab.Request.master;
+        return master.salescode == 0 &&
+            string.IsNullOrWhiteSpace(master.billno) &&
+            !master.customercode.HasValue &&
+            string.IsNullOrWhiteSpace(master.patientid) &&
+            string.IsNullOrWhiteSpace(master.patientname) &&
+            string.IsNullOrWhiteSpace(tab.PatientIdSearchText) &&
+            string.IsNullOrWhiteSpace(tab.PatientNameSearchText) &&
+            string.IsNullOrWhiteSpace(tab.PatientMobileSearchText) &&
+            string.Equals(master.paymentstatus, "Pending", StringComparison.OrdinalIgnoreCase) &&
+            master.grossamount <= 0m &&
+            master.netamount <= 0m &&
+            master.collectedamount <= 0m &&
+            master.pmc1_amount <= 0m &&
+            master.pmc2_amount <= 0m &&
+            master.pmc3_amount <= 0m &&
+            (tab.Request.details?.Any(detail => detail.itemcode > 0 || detail.totalamount > 0m) != true) &&
+            (tab.PendingPrescriptions?.Any() != true);
     }
 
     private void SaveActiveFormToCurrentTab()
@@ -10573,6 +10635,7 @@
     private PharmacyBillTab CreateNewBillingTab(int tabId)
     {
         var effectiveTenant = !string.IsNullOrWhiteSpace(DefaultTenant) ? DefaultTenant : (TenantState?.TenantCode ?? "");
+        var defaultPaymode = ShowPharmacyPaymentControls ? ActivePaymodes.FirstOrDefault() : null;
         int defaultBh = (SelectedBhCode > 0 && !IsSampleBranch(SelectedBhCode))
             ? SelectedBhCode
             : ((BranchList != null && BranchList.Any()) ? (BranchList.FirstOrDefault(b => !IsSampleBranch(b.bh_code))?.bh_code ?? BranchList.First().bh_code) : 0);
@@ -10593,8 +10656,9 @@
                 billno = null,
                 tenantcode = effectiveTenant,
                 billdate = DateTime.Now.Date,
-                paymentmode = null,
+                paymentmode = defaultPaymode != null ? GetPaymodeValue(defaultPaymode) : null,
                 paymentstatus = "Pending",
+                pmc1 = defaultPaymode != null ? GetPaymodeOptionCode(defaultPaymode) : null,
                 usercode = GetEffectiveUserCode(),
                 branchcode = defaultBranchCode,
                 bh_code = SelectedBhCode > 0 ? SelectedBhCode : (defaultBh > 0 ? defaultBh : null),
