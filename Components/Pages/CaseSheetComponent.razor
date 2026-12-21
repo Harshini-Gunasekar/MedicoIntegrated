@@ -1278,7 +1278,7 @@
                                                                                                 @onmouseenter="() => highlightedPrescriptionCategoryIndex = optionIndex"
                                                                                                 @onmousedown:preventDefault="true"
                                                                                                 @onmousedown="() => SelectPrescriptionCategory(item, option)">
-                                                                                            @option
+                                                                                            @GetPrescriptionCategoryShortName(option)
                                                                                         </button>
                                                                                     }
                                                                                 </div>
@@ -1964,7 +1964,7 @@
                                                                 @if (!isReadOnly && string.IsNullOrEmpty(test.diag_id) && savedDetail == null)
                                                                 {
                                                                     <input type="text" class="form-control-input table-input investigation-test-input" placeholder="Test Name (e.g. CBC)"
-                                                                           value="@test.test_name"
+                                                                           value="@GetInvestigationTestDisplayName(test)"
                                                                            @oninput="@(e => SearchTestInline(test, e.Value?.ToString() ?? ""))"
                                                                            @onkeydown="e => OnTestInputKeyDown(test, e)"
                                                                            disabled="@loadingData" />
@@ -1981,7 +1981,7 @@
                                                                                      @onmouseenter="() => highlightedInlineTestIndex = resultIndex"
                                                                                      @onclick="() => SelectInlineTestCode(test, result)">
                                                                                     <span class="autocomplete-code">T-@result.tcode</span>
-                                                                                    <span>@result.name</span>
+                                                                                    <span>@(!string.IsNullOrWhiteSpace(result.shortname) ? result.shortname : result.name)</span>
                                                                                 </div>
                                                                             }
                                                                         </div>
@@ -1989,7 +1989,7 @@
                                                                 }
                                                                 else
                                                                 {
-                                                                    <span style="font-weight: 700; color:#0f172a;">@test.test_name</span>
+                                                                    <span style="font-weight: 700; color:#0f172a;">@GetInvestigationTestDisplayName(test)</span>
                                                                 }
                                                             </td>
 
@@ -1998,8 +1998,10 @@
                                                                 <td class="col-inv-rate text-end">
                                                                     @if (!isReadOnly && (savedDetail == null || savedDetail.result_status != "COMPLETED"))
                                                                     {
-                                                                        <input type="number" min="0" step="0.01" class="form-control form-control-sm text-end font-monospace"
+                                                                        <input type="number" min="0" step="0.01" class="form-control form-control-sm text-end font-monospace investigation-rate-input"
                                                                                style="width: 80px; display: inline-block; height: 28px; padding: 0.15rem 0.35rem;"
+                                                                               readonly
+                                                                               @onkeydown="e => OnInvestigationRateKeyDown(test, e)"
                                                                                @bind="test.rate" @bind:after="() => CalculateTestAmount(test)" />
                                                                     }
                                                                     else
@@ -6092,13 +6094,28 @@
             : null;
         return allParentCategories
             .Where(category => category.isactive && !category.deleted)
+            .Where(category =>
+                string.IsNullOrWhiteSpace(query) ||
+                (!string.IsNullOrWhiteSpace(category.parentcategoryname) &&
+                 category.parentcategoryname.Contains(query, StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrWhiteSpace(category.shortname) &&
+                 category.shortname.Contains(query, StringComparison.OrdinalIgnoreCase)))
             .Select(category => category.parentcategoryname?.Trim() ?? "")
-            .Where(name => !string.IsNullOrWhiteSpace(name) &&
-                           (string.IsNullOrWhiteSpace(query) || name.Contains(query, StringComparison.OrdinalIgnoreCase)))
+            .Where(name => !string.IsNullOrWhiteSpace(name))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
             .Take(20)
             .ToList();
+    }
+
+    private string GetPrescriptionCategoryShortName(string categoryName)
+    {
+        var category = allParentCategories.FirstOrDefault(item =>
+            string.Equals(item.parentcategoryname?.Trim(), categoryName, StringComparison.OrdinalIgnoreCase));
+
+        return !string.IsNullOrWhiteSpace(category?.shortname)
+            ? category.shortname.Trim()
+            : categoryName;
     }
 
     private void OnPrescriptionCategoryKeyDown(CaseSheetPrescriptionItem item, KeyboardEventArgs args)
@@ -8973,9 +8990,10 @@
 
         if (!string.IsNullOrWhiteSpace(query))
         {
-            var lowerQuery = query.Trim().ToLower();
             inlineTestSearchResults = allTestMasters
-                .Where(x => x.name != null && x.name.ToLower().Contains(lowerQuery))
+                .Where(x =>
+                    (!string.IsNullOrWhiteSpace(x.name) && x.name.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase)) ||
+                    (!string.IsNullOrWhiteSpace(x.shortname) && x.shortname.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase)))
                 .Take(15)
                 .ToList();
         }
@@ -8995,6 +9013,44 @@
             return;
         }
 
+        if (args.Key == "Enter")
+        {
+            if (inlineTestSearchResults.Count > 0 && activeInlineTestSno == item.sno)
+            {
+                var selectedIndex = highlightedInlineTestIndex >= 0 &&
+                                    highlightedInlineTestIndex < inlineTestSearchResults.Count
+                    ? highlightedInlineTestIndex
+                    : 0;
+                SelectInlineTestCode(item, inlineTestSearchResults[selectedIndex]);
+            }
+
+            if (InvestigationsOnly)
+            {
+                _ = JSRuntime.InvokeVoidAsync("focusInvestigationField", item.sno, ".investigation-rate-input");
+                return;
+            }
+
+            if (inlineTestSearchResults.Count == 0 || activeInlineTestSno != item.sno)
+            {
+                return;
+            }
+
+            var nextTest = currentRequest.investigation?.tests
+                .FirstOrDefault(test =>
+                    test.sno > item.sno &&
+                    string.IsNullOrEmpty(test.diag_id) &&
+                    GetSavedInvestigationDetail(test.sno) == null);
+            if (nextTest == null)
+            {
+                AddNewInvestigationRow();
+            }
+            else
+            {
+                _ = JSRuntime.InvokeVoidAsync("focusInvestigationTestInput", nextTest.sno);
+            }
+            return;
+        }
+
         if (inlineTestSearchResults.Count == 0 || activeInlineTestSno != item.sno)
         {
             return;
@@ -9010,27 +9066,13 @@
                 ? inlineTestSearchResults.Count - 1
                 : highlightedInlineTestIndex - 1;
         }
-        else if (args.Key == "Enter")
-        {
-            var selectedIndex = highlightedInlineTestIndex >= 0 &&
-                                highlightedInlineTestIndex < inlineTestSearchResults.Count
-                ? highlightedInlineTestIndex
-                : 0;
-            SelectInlineTestCode(item, inlineTestSearchResults[selectedIndex]);
+    }
 
-            var nextTest = currentRequest.investigation?.tests
-                .FirstOrDefault(test =>
-                    test.sno > item.sno &&
-                    string.IsNullOrEmpty(test.diag_id) &&
-                    GetSavedInvestigationDetail(test.sno) == null);
-            if (nextTest == null)
-            {
-                AddNewInvestigationRow();
-            }
-            else
-            {
-                _ = JSRuntime.InvokeVoidAsync("focusInvestigationTestInput", nextTest.sno);
-            }
+    private void OnInvestigationRateKeyDown(CaseSheetInvestigationItem item, KeyboardEventArgs args)
+    {
+        if (InvestigationsOnly && args.Key == "Enter")
+        {
+            _ = JSRuntime.InvokeVoidAsync("focusInvestigationField", item.sno, ".col-inv-discount input");
         }
     }
 
@@ -9045,6 +9087,20 @@
         inlineTestSearchResults.Clear();
         activeInlineTestSno = 0;
         highlightedInlineTestIndex = -1;
+    }
+
+    private string GetInvestigationTestDisplayName(CaseSheetInvestigationItem item)
+    {
+        if (activeInlineTestSno != item.sno && item.test_code.HasValue)
+        {
+            var selectedTest = allTestMasters.FirstOrDefault(test => test.tcode == item.test_code.Value);
+            if (!string.IsNullOrWhiteSpace(selectedTest?.shortname))
+            {
+                return selectedTest.shortname;
+            }
+        }
+
+        return item.test_name ?? "";
     }
 
     private void CalculateTestAmount(CaseSheetInvestigationItem test)

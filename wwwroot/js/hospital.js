@@ -188,6 +188,37 @@ document.addEventListener('keydown', function (e) {
         e.preventDefault();
     }
 
+    if (target.matches && target.matches('.investigation-test-input') &&
+        target.closest('.casesheet-modal.investigations-only') &&
+        e.key === 'Tab' && !e.shiftKey) {
+        const row = target.closest('tr[data-investigation-sno]');
+        const rows = row?.parentElement
+            ? Array.from(row.parentElement.querySelectorAll('tr[data-investigation-sno]'))
+            : [];
+        const rowIndex = rows.indexOf(row);
+        const nextRow = rowIndex >= 0
+            ? rows.slice(rowIndex + 1).find(candidate => candidate.querySelector('.investigation-test-input'))
+            : null;
+        const nextInput = nextRow?.querySelector('.investigation-test-input');
+
+        if (nextInput) {
+            e.preventDefault();
+            e.stopPropagation();
+            nextInput.focus();
+            nextInput.select();
+            return;
+        }
+
+        const addRowButton = target.closest('.investigation-table')
+            ?.querySelector('tbody .btn-add-medicine-dashed');
+        if (addRowButton) {
+            e.preventDefault();
+            e.stopPropagation();
+            addRowButton.click();
+            return;
+        }
+    }
+
     if (target.closest && target.closest('.investigation-test-input')) {
         if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter') {
             e.preventDefault();
@@ -496,6 +527,20 @@ window.focusInvestigationTestInput = function (sno) {
             }
         }
     }, 150);
+};
+
+window.focusInvestigationField = function (sno, fieldSelector) {
+    setTimeout(function () {
+        const row = Array.from(document.querySelectorAll('.investigation-table tbody tr[data-investigation-sno]'))
+            .find(element => element.dataset.investigationSno === String(sno));
+        const field = row?.querySelector(fieldSelector);
+        if (field) {
+            field.focus();
+            if (typeof field.select === 'function') {
+                field.select();
+            }
+        }
+    }, 0);
 };
 
 

@@ -1733,86 +1733,30 @@
 
     private async Task<List<PharmacySummaryDetailRow>> LoadOldDueDetailsAsync(BillingSection section)
     {
-        var dueHistoryRows = await LoadDueCollectionHistoryRowsAsync();
-        var billGuids = dueHistoryRows
-            .Where(row => row.amount.GetValueOrDefault() > 0 && !string.IsNullOrWhiteSpace(row.bill_guid))
-            .Select(row => row.bill_guid!.Trim())
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-        var billsByGuid = new Dictionary<string, HmsBillResponse>(StringComparer.OrdinalIgnoreCase);
-
-        const int billLookupBatchSize = 8;
-        for (var index = 0; index < billGuids.Count; index += billLookupBatchSize)
+        var response = await DueCollectionService.GetOpIpSplitAsync(
+            fromDate.Date,
+            toDate.Date,
+            section == BillingSection.Ip ? "IP" : "OP",
+            selectedBhCode > 0 ? selectedBhCode : null,
+            selectedCntCode > 0 ? selectedCntCode : null);
+        if (response == null || !response.success)
         {
-            var batch = billGuids.Skip(index).Take(billLookupBatchSize);
-            var billResults = await Task.WhenAll(batch.Select(async billGuid =>
-                (BillGuid: billGuid, Bill: await HmsBillingService.GetBillByGuidAsync(billGuid, DefaultTenant))));
-
-            foreach (var result in billResults)
-            {
-                if (result.Bill == null)
-                {
-                    throw new InvalidOperationException(
-                        $"Bill details for due collection reference '{result.BillGuid}' could not be loaded.");
-                }
-
-                billsByGuid[result.BillGuid] = result.Bill;
-            }
+            throw new InvalidOperationException("OP/IP due collection details could not be loaded.");
         }
 
-        var uniqueRows = new HashSet<(string ReceiptGuid, string BillGuid, decimal Amount, string CollectionType)>();
-        return dueHistoryRows
-            .Where(row =>
-                row.amount.GetValueOrDefault() > 0 &&
-                !string.IsNullOrWhiteSpace(row.bill_guid) &&
-                billsByGuid.TryGetValue(row.bill_guid.Trim(), out var bill) &&
-                IsBillInDepartment(bill, section))
+        var dueRows = section == BillingSection.Ip
+            ? response.data?.ip?.items ?? new List<HmsOpIpSplitItem>()
+            : response.data?.op?.items ?? new List<HmsOpIpSplitItem>();
+        var uniqueRows = new HashSet<(string ReceiptGuid, string BillNo, decimal Amount, string Paymode)>();
+        return dueRows
+            .Where(row => row.collected_amount > 0)
             .Where(row => uniqueRows.Add((
                 NormalizeDueBillNo(row.receiptguid),
-                NormalizeDueBillNo(row.bill_guid),
-                decimal.Round((decimal)row.amount.GetValueOrDefault(), 2),
-                NormalizeDueBillNo(row.collection_type))))
+                NormalizeDueBillNo(row.bill_no),
+                decimal.Round((decimal)row.collected_amount, 2),
+                NormalizeDueBillNo(row.paymode))))
             .Select(CreateDueHistoryDetailRow)
             .ToList();
-    }
-
-    private async Task<List<HmsPaidHistoryRow>> LoadDueCollectionHistoryRowsAsync()
-    {
-        const int pageSize = 100;
-        var rows = new List<HmsPaidHistoryRow>();
-        var page = 1;
-        var totalCount = 0;
-
-        do
-        {
-            var response = await DueCollectionService.GetPaidHistoryAsync(new HmsPaidHistoryFilterRequest
-            {
-                bhcode = selectedBhCode > 0 ? selectedBhCode : null,
-                cntcode = selectedCntCode > 0 ? selectedCntCode : null,
-                fromdate = fromDate.Date,
-                todate = toDate.Date,
-                receipt_type = "DUE",
-                page = page,
-                pagesize = pageSize
-            });
-
-            if (response == null || !response.success)
-            {
-                throw new InvalidOperationException("Due Collection History could not be loaded.");
-            }
-
-            totalCount = response.totalCount;
-            if (response.data.Count == 0)
-            {
-                break;
-            }
-
-            rows.AddRange(response.data);
-            page++;
-        }
-        while (rows.Count < totalCount);
-
-        return rows;
     }
 
     private static string NormalizeDueBillNo(string? billNo) =>
@@ -1839,18 +1783,13 @@
             : !hasIpId && !string.IsNullOrWhiteSpace(bill.op_id);
     }
 
-    private static bool IsBillInDepartment(HmsBillResponse bill, BillingSection section) =>
-        section == BillingSection.Ip
-            ? string.IsNullOrWhiteSpace(bill.opvisitid)
-            : !string.IsNullOrWhiteSpace(bill.opvisitid);
-
-    private static PharmacySummaryDetailRow CreateDueHistoryDetailRow(HmsPaidHistoryRow row) => new()
+    private static PharmacySummaryDetailRow CreateDueHistoryDetailRow(HmsOpIpSplitItem row) => new()
     {
-        Date = row.receiptdate,
+        Date = row.receipt_date,
         Reference = string.IsNullOrWhiteSpace(row.bill_no) ? row.receipt_no : row.bill_no,
         Patient = row.patient_name,
-        PaymentOrStatus = string.IsNullOrWhiteSpace(row.collection_type) ? "DUE" : row.collection_type,
-        Amount = (decimal)row.amount.GetValueOrDefault()
+        PaymentOrStatus = string.IsNullOrWhiteSpace(row.paymode) ? "DUE" : row.paymode,
+        Amount = (decimal)row.collected_amount
     };
 
     private static bool IsOpCategory(string? department) =>

@@ -430,6 +430,39 @@ namespace Booking.Services
             return null;
         }
 
+        public async Task<HmsOpIpSplitResponse?> GetOpIpSplitAsync(
+            DateTime fromDate,
+            DateTime toDate,
+            string department,
+            int? branchCode = null,
+            int? counterCode = null)
+        {
+            var queryParams = new List<string>
+            {
+                $"fromdate={fromDate:yyyy-MM-dd}",
+                $"todate={toDate:yyyy-MM-dd}",
+                $"dept={Uri.EscapeDataString(department)}"
+            };
+            if (branchCode.HasValue)
+            {
+                queryParams.Add($"bhcode={branchCode.Value}");
+            }
+            if (counterCode.HasValue)
+            {
+                queryParams.Add($"cntcode={counterCode.Value}");
+            }
+
+            var url = $"api/HmsDueCollection/op-ip-split?{string.Join("&", queryParams)}";
+            using var response = await _http.GetAsync(url);
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new HttpRequestException(
+                    $"OP/IP due details could not be loaded (HTTP {(int)response.StatusCode}).");
+            }
+
+            return await response.Content.ReadFromJsonAsync<HmsOpIpSplitResponse>();
+        }
+
         /// <summary>
         /// Bulk due collection — one shared receipt for all selected bills.
         /// POST api/HmsDueCollection/collect/bulk
@@ -1393,6 +1426,34 @@ namespace medico_backend.Model
         public int pagesize { get; set; }
         public HmsPaidHistorySummary? summary { get; set; }
         public List<HmsPaidHistoryRow> data { get; set; } = new();
+    }
+
+    public class HmsOpIpSplitResponse
+    {
+        public bool success { get; set; }
+        public HmsOpIpSplitData? data { get; set; }
+    }
+
+    public class HmsOpIpSplitData
+    {
+        public HmsOpIpSplitDepartment? op { get; set; }
+        public HmsOpIpSplitDepartment? ip { get; set; }
+    }
+
+    public class HmsOpIpSplitDepartment
+    {
+        public List<HmsOpIpSplitItem> items { get; set; } = new();
+    }
+
+    public class HmsOpIpSplitItem
+    {
+        public string? receiptguid { get; set; }
+        public string? receipt_no { get; set; }
+        public DateTime? receipt_date { get; set; }
+        public string? bill_no { get; set; }
+        public string? patient_name { get; set; }
+        public string? paymode { get; set; }
+        public double collected_amount { get; set; }
     }
 
     public class HmsDailyCollectionReportResponse
