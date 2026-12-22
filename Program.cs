@@ -187,6 +187,7 @@ builder.Services.AddScoped<Booking.Services.BedStatusService>();
 builder.Services.AddScoped<Booking.Services.NurseMasterService>();
 builder.Services.AddScoped<Booking.Services.NurseNotesMasterService>();
 builder.Services.AddScoped<Booking.Services.BlockMasterService>();
+builder.Services.AddScoped<Booking.Services.MedicalCategoryMasterService>();
 builder.Services.AddScoped<Booking.Services.IpRegistrationService>();
 builder.Services.AddScoped<Booking.Services.DischargeSummaryService>();
 builder.Services.AddScoped<Booking.Services.NurseNotesService>();
@@ -225,6 +226,8 @@ builder.Services.AddScoped<LabCare.Services.UserService>(sp =>
 
 // Register Health Check and Multi-API dependencies
 builder.Services.AddControllers();
+builder.Services.AddSingleton<Booking.Services.OfficeBridge>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<Booking.Services.OfficeBridge>());
 builder.Services.AddSingleton(sp =>
 {
     var config = sp.GetRequiredService<IConfiguration>();
@@ -267,6 +270,16 @@ app.UseAntiforgery();
 
 app.MapStaticAssets();
 app.MapControllers();
+app.MapGet("/office/document/{id:guid}/{signature}/{title}", (
+    Guid id,
+    string signature,
+    string title,
+    Booking.Services.OfficeBridge bridge) => bridge.ServeDocument(id, signature, title));
+app.MapPost("/office/callback/{id:guid}", (
+    Guid id,
+    HttpRequest request,
+    Booking.Services.OfficeBridge bridge,
+    CancellationToken cancellationToken) => bridge.HandleCallbackAsync(id, request, cancellationToken));
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();
 

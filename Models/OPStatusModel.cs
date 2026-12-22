@@ -43,6 +43,7 @@ namespace medico_backend.Model
 
     public class OpStatusSaveRequest
     {
+        public int? op_status_id { get; set; }
         public string status_code { get; set; } = string.Empty;
         public string? status_name { get; set; }
         public string display_status_name { get; set; } = string.Empty;

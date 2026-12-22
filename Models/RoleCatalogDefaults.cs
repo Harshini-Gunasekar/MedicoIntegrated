@@ -461,11 +461,26 @@ namespace Booking.Models
             // Billing Portal - Auto Bill OP move-to-cash action
             new RolePermissionItem { Role_id = 1104, Main_module = "Billing Portal", Sub_module = "Auto Bill OP", Module = "Move to Cash", Product_id = "MEDICO_APP" },
 
-            // Pharmacy - Due Collection
-            new RolePermissionItem { Role_id = 1105, Main_module = "Pharmacy", Sub_module = "Due Collection", Module = "View", Product_id = "MEDICO_APP" },
-            new RolePermissionItem { Role_id = 1106, Main_module = "Pharmacy", Sub_module = "Due Collection", Module = "Create", Product_id = "MEDICO_APP" },
-            new RolePermissionItem { Role_id = 1107, Main_module = "Pharmacy", Sub_module = "Due Collection", Module = "Delete", Product_id = "MEDICO_APP" },
+            // Pharmacy - Pharmacy Due Collection
+            new RolePermissionItem { Role_id = 1105, Main_module = "Pharmacy", Sub_module = "Pharmacy Due Collection", Module = "View", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1106, Main_module = "Pharmacy", Sub_module = "Pharmacy Due Collection", Module = "Create", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1107, Main_module = "Pharmacy", Sub_module = "Pharmacy Due Collection", Module = "Delete", Product_id = "MEDICO_APP" },
             new RolePermissionItem { Role_id = 1108, Main_module = "Pharmacy", Sub_module = "Pharmacy Billing", Module = "View Payment Details", Product_id = "MEDICO_APP" },
+
+            // Medical Certificate (Roles 1109 - 1121)
+            new RolePermissionItem { Role_id = 1109, Main_module = "Medical Certificate", Sub_module = "Medical Certificate", Module = "View", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1110, Main_module = "Medical Certificate", Sub_module = "Medical Certificate", Module = "Create", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1111, Main_module = "Medical Certificate", Sub_module = "Medical Certificate", Module = "Update", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1112, Main_module = "Medical Certificate", Sub_module = "Medical Certificate", Module = "Delete", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1113, Main_module = "Medical Certificate", Sub_module = "Medical Certificate", Module = "Print", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1114, Main_module = "Medical Certificate", Sub_module = "Certificate Category Master", Module = "View", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1115, Main_module = "Medical Certificate", Sub_module = "Certificate Category Master", Module = "Create", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1116, Main_module = "Medical Certificate", Sub_module = "Certificate Category Master", Module = "Edit", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1117, Main_module = "Medical Certificate", Sub_module = "Certificate Category Master", Module = "Delete", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1118, Main_module = "Medical Certificate", Sub_module = "Certificate Template Master", Module = "View", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1119, Main_module = "Medical Certificate", Sub_module = "Certificate Template Master", Module = "Create", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1120, Main_module = "Medical Certificate", Sub_module = "Certificate Template Master", Module = "Edit", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1121, Main_module = "Medical Certificate", Sub_module = "Certificate Template Master", Module = "Delete", Product_id = "MEDICO_APP" },
         };
     }
 }

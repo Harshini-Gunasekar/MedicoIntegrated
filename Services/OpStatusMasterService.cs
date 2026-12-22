@@ -109,7 +109,7 @@ namespace Booking.Services
 
                         return new OpStatusMasterModel
                         {
-                            op_status_id = status.op_status_id ?? index + 1,
+                            op_status_id = status.op_status_id ?? 0,
                             status_key = !string.IsNullOrWhiteSpace(status.status_key)
                                 ? status.status_key
                                 : NormalizeStatusCode(status.status_code),
@@ -169,6 +169,7 @@ namespace Booking.Services
         {
             return SaveStatusAsync(new OpStatusSaveRequest
             {
+                op_status_id = null,
                 status_code = NormalizeStatusCode(statusCode),
                 status_name = statusName,
                 display_status_name = displayStatusName,

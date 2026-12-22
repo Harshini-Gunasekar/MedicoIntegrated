@@ -45,7 +45,7 @@
     <div class="floating-blob blob-2"></div>
 </div>
 
-<div class="dashboard-container" @onclick="() => { showCategoryDropdown = false; showBillingStatusDropdown = false; activeDropdownOpId = null; }">
+<div class="dashboard-container" @onclick="() => { showCategoryDropdown = false; showBillingStatusDropdown = false; showStatusDropdown = false; activeDropdownOpId = null; }">
     <DnaLoader IsLoading="@loading" Message="Loading Patients..." />
     <!-- Header -->
     <div class="dashboard-header" style="margin-top: 0; margin-bottom: 0.55rem;">
@@ -249,25 +249,48 @@
 
                 <div class="filter-group filter-status-col">
                     <label class="filter-label">STATUS</label>
-                    <select class="form-select filter-select" @bind="statusFilter" @bind:after="OnStatusChanged">
-                        @if (OpStatusOrderStartsWithBooking || ShowAllStatusPatients)
+                    <div class="category-dropdown-wrapper status-filter-dropdown-wrapper">
+                        <button type="button"
+                                class="btn-category-toggle status-filter-toggle @(selectedStatusFilters.Count > 0 ? "active-filter" : "")"
+                                @onclick="ToggleStatusDropdown"
+                                @onclick:stopPropagation
+                                title="Choose one or more OP statuses">
+                            <span>@SelectedStatusFilterLabel</span>
+                            <i class="bi bi-chevron-down"></i>
+                        </button>
+                        @if (showStatusDropdown)
                         {
-                            @foreach (var status in OrderedOpStatusOptions)
-                            {
-                                <option value="@GetStatusCode(GetOpStatusIdentifier(status))">@GetStatusDisplayName(GetOpStatusIdentifier(status))</option>
-                            }
+                            <div class="category-popover-menu status-filter-popover" @onclick:stopPropagation>
+                                <div class="status-filter-popover-header">
+                                    <label>
+                                        <input type="checkbox"
+                                               checked="@(selectedStatusFilters.Count == 0)"
+                                               @onclick:stopPropagation
+                                               @onchange="OnAllStatusFiltersChanged" />
+                                        <span>All Statuses</span>
+                                    </label>
+                                    <span class="cat-pop-count">@GetStatusFilterTotalCount()</span>
+                                    <button type="button" class="status-filter-close" title="Close status list" @onclick="CloseStatusDropdown">
+                                        <i class="bi bi-x-lg"></i>
+                                    </button>
+                                </div>
+                                <div class="category-popover-divider"></div>
+                                @foreach (var statusCode in StatusFilterCodes)
+                                {
+                                    <div class="category-popover-item status-filter-option @(selectedStatusFilters.Contains(statusCode) ? "selected" : "")">
+                                        <label>
+                                            <input type="checkbox"
+                                                   checked="@selectedStatusFilters.Contains(statusCode)"
+                                                   @onclick:stopPropagation
+                                                   @onchange="args => OnStatusFilterChanged(statusCode, args)" />
+                                            <span>@GetStatusDisplayName(statusCode)</span>
+                                        </label>
+                                        <span class="cat-pop-count">@GetStatusFilterCount(statusCode)</span>
+                                    </div>
+                                }
+                            </div>
                         }
-                        else
-                        {
-                            <option value="WAITING">@GetStatusDisplayName("Waiting")</option>
-                            <option value="IN_CONSULTATION">@GetStatusDisplayName("In Consultation")</option>
-                            <option value="COMPLETED">@GetStatusDisplayName("Completed")</option>
-                            <option value="BOOKED">Booked</option>
-                            <option value="CONFIRMED">Confirmed</option>
-                            <option value="CANCELLED">@GetStatusDisplayName("Cancelled")</option>
-                        }
-                        <option value="ALL">All Statuses</option>
-                    </select>
+                    </div>
                 </div>
 
                 <div class="filter-group filter-type-col">
@@ -309,7 +332,7 @@
                     <div class="category-dropdown-wrapper">
                         <button type="button" 
                                 class="btn-category-toggle @(selectedCategoryFilter != "ALL" ? "active-filter" : "")" 
-                                @onclick="() => showCategoryDropdown = !showCategoryDropdown"
+                                @onclick="() => { showStatusDropdown = false; showCategoryDropdown = !showCategoryDropdown; }"
                                 @onclick:stopPropagation
                                 title="Click to choose queue category">
                             @if (selectedCategoryFilter == "OP")
@@ -2429,6 +2452,7 @@
             {
                 var tenantCodeResult = await _sessionStorage.GetAsync<string>("tenant_code");
                 TenantCode = tenantCodeResult.Success ? tenantCodeResult.Value ?? "" : "";
+                var statusFiltersRestored = await RestoreStatusFiltersAsync();
 
                 var tokenResult = await _sessionStorage.GetAsync<string>("authToken");
                 AuthToken = tokenResult.Success ? tokenResult.Value ?? "" : "";
@@ -2468,6 +2492,11 @@
                     ToastService.ShowError("You do not have permission to access Doctor Patient List.");
                     Navigation.NavigateTo("/home");
                     return;
+                }
+
+                if (statusFiltersRestored)
+                {
+                    await LoadTodayBookingsAsync(isSilent: true);
                 }
                 
                 StateHasChanged();
@@ -2511,6 +2540,9 @@
     private DateTime selectedDate = DateTime.UtcNow.ToIndianTime().Date; // Defaulting to current date
     private string searchQuery = string.Empty;
     private string statusFilter = "WAITING";
+    private readonly HashSet<string> selectedStatusFilters = new(StringComparer.OrdinalIgnoreCase);
+    private HashSet<Guid>? selectedStatusRegistrationIds;
+    private bool showStatusDropdown;
     private string billingStatusFilter = "PAID";
     private bool showBillingStatusDropdown = false;
     private Guid? activeDropdownOpId;
@@ -2578,6 +2610,52 @@
                 ? status.display_no
                 : status.sort_order > 0 ? status.sort_order : int.MaxValue)
             .ThenBy(status => status.sort_order);
+
+    private IEnumerable<string> StatusFilterCodes
+    {
+        get
+        {
+            var codes = OrderedOpStatusOptions
+                .Select(status => GetStatusCode(GetOpStatusIdentifier(status)))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            return codes.Count > 0
+                ? codes
+                : new[] { "WAITING", "IN_CONSULTATION", "COMPLETED", "BOOKED", "CONFIRMED", "CANCELLED" }
+                    .Select(GetStatusCode)
+                    .Distinct(StringComparer.OrdinalIgnoreCase);
+        }
+    }
+
+    private string? SelectedVisitStatusQuery
+    {
+        get
+        {
+            var selectedStatuses = OrderedOpStatusOptions
+                .Where(status => selectedStatusFilters.Contains(GetStatusCode(GetOpStatusIdentifier(status))))
+                .Select(status =>
+                {
+                    if (!string.IsNullOrWhiteSpace(status.status_name))
+                    {
+                        return status.status_name.Trim();
+                    }
+
+                    var statusCode = GetStatusCode(GetOpStatusIdentifier(status));
+                    return GetCanonicalOpStatusName(statusCode) ?? GetOpStatusIdentifier(status);
+                })
+                .Where(status => !string.IsNullOrWhiteSpace(status))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            return selectedStatuses.Count == 0 ? null : string.Join(",", selectedStatuses);
+        }
+    }
+
+    private string SelectedStatusFilterLabel => selectedStatusFilters.Count switch
+    {
+        0 => "All Statuses",
+        1 => GetStatusDisplayName(selectedStatusFilters.First()),
+        _ => $"{selectedStatusFilters.Count} Statuses"
+    };
 
     private IEnumerable<OpStatusMasterModel> GetAvailableStatusTransitions(string? currentStatus) =>
         OrderedOpStatusOptions;
@@ -3285,7 +3363,8 @@
         catch { }
 
         await LoadLabSettingsAsync();
-        statusFilter = ShowAllStatusPatients ? "ALL" : "WAITING";
+        statusFilter = "ALL";
+        selectedStatusFilters.Clear();
         billingStatusFilter = ShowAllStatusPatients ? "ALL" : "PAID";
         selectedCategoryFilter = ShowAllStatusPatients ? "ALL" : "OP";
 
@@ -3530,6 +3609,110 @@
         currentPage = 1;
         StateHasChanged();
     }
+
+    private void ToggleStatusDropdown()
+    {
+        showCategoryDropdown = false;
+        showStatusDropdown = !showStatusDropdown;
+    }
+
+    private void CloseStatusDropdown()
+    {
+        showStatusDropdown = false;
+    }
+
+    private async Task OnAllStatusFiltersChanged(ChangeEventArgs args)
+    {
+        selectedStatusFilters.Clear();
+        statusFilter = "ALL";
+        currentPage = 1;
+        showStatusDropdown = false;
+        await SaveStatusFiltersAsync();
+        await LoadTodayBookingsAsync();
+    }
+
+    private async Task OnStatusFilterChanged(string statusCode, ChangeEventArgs args)
+    {
+        if (bool.TryParse(args.Value?.ToString(), out var isSelected) && isSelected)
+        {
+            selectedStatusFilters.Add(statusCode);
+        }
+        else
+        {
+            selectedStatusFilters.Remove(statusCode);
+        }
+
+        UpdateStatusFilterFromSelection();
+        await SaveStatusFiltersAsync();
+        await LoadTodayBookingsAsync();
+    }
+
+    private string StatusFilterStorageKey =>
+        $"doctor_patient_list_status_filters_{(string.IsNullOrWhiteSpace(TenantCode) ? "default" : TenantCode.Trim())}";
+
+    private async Task<bool> RestoreStatusFiltersAsync()
+    {
+        try
+        {
+            var storedFilters = await _sessionStorage.GetAsync<string>(StatusFilterStorageKey);
+            if (!storedFilters.Success)
+            {
+                return false;
+            }
+
+            var previousFilters = selectedStatusFilters.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var availableStatuses = StatusFilterCodes.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            selectedStatusFilters.Clear();
+            if (!string.IsNullOrWhiteSpace(storedFilters.Value))
+            {
+                foreach (var statusCode in storedFilters.Value.Split(',', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    var normalizedCode = GetStatusCode(statusCode);
+                    if (availableStatuses.Contains(normalizedCode))
+                    {
+                        selectedStatusFilters.Add(normalizedCode);
+                    }
+                }
+            }
+
+            UpdateStatusFilterFromSelection();
+            return !previousFilters.SetEquals(selectedStatusFilters);
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Failed to restore Doctor Patient List status filters: {ex.Message}");
+            return false;
+        }
+    }
+
+    private async Task SaveStatusFiltersAsync()
+    {
+        try
+        {
+            await _sessionStorage.SetAsync(StatusFilterStorageKey, string.Join(",", selectedStatusFilters));
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"Failed to save Doctor Patient List status filters: {ex.Message}");
+        }
+    }
+
+    private void UpdateStatusFilterFromSelection()
+    {
+        statusFilter = selectedStatusFilters.Count switch
+        {
+            0 => "ALL",
+            1 => selectedStatusFilters.First(),
+            _ => "MULTIPLE"
+        };
+        currentPage = 1;
+    }
+
+    private int GetStatusFilterTotalCount() => GetBaseFilteredBookings(applyStatusFilter: false).Count;
+
+    private int GetStatusFilterCount(string statusCode) =>
+        GetBaseFilteredBookings(applyStatusFilter: false)
+            .Count(booking => GetStatusCode(booking.booking_status) == statusCode);
 
     private Task OpenDoctorVitalsAsync(DoctorBookingListModel booking)
     {
@@ -4265,7 +4448,9 @@
     private async Task ResetFilters()
     {
         selectedDate = DateTime.UtcNow.ToIndianTime().Date;
-        statusFilter = ShowAllStatusPatients ? "ALL" : "WAITING";
+        statusFilter = "ALL";
+        selectedStatusFilters.Clear();
+        await SaveStatusFiltersAsync();
         billingStatusFilter = ShowAllStatusPatients ? "ALL" : "PAID";
         selectedCategoryFilter = ShowAllStatusPatients ? "ALL" : "OP";
         bookingTypeFilter = "ALL";
@@ -4320,9 +4505,24 @@
         try
         {
             var dateOnly = DateOnly.FromDateTime(selectedDate);
-            
-            // Initial OP queue load uses only the OP registrations endpoint.
-            var regs = await BookingService.GetAllOpRegistrationsAsync(selectedDate.Date, selectedDate.Date) ?? new();
+            var visitStatusQuery = SelectedVisitStatusQuery;
+            var selectedRegsTask = BookingService.GetAllOpRegistrationsAsync(
+                selectedDate.Date,
+                selectedDate.Date,
+                visitStatusQuery);
+            var regsTask = string.IsNullOrWhiteSpace(visitStatusQuery)
+                ? selectedRegsTask
+                : BookingService.GetAllOpRegistrationsAsync(selectedDate.Date, selectedDate.Date);
+            await Task.WhenAll(selectedRegsTask, regsTask);
+
+            var regs = await regsTask ?? new();
+            var selectedRegs = await selectedRegsTask ?? new();
+            selectedStatusRegistrationIds = string.IsNullOrWhiteSpace(visitStatusQuery)
+                ? null
+                : selectedRegs
+                    .Where(registration => registration.visit_date == dateOnly && !registration.isdeleted)
+                    .Select(registration => registration.op_id)
+                    .ToHashSet();
             
             // 2. Filter registrations for the selected date and non-deleted
             var filteredRegs = regs
@@ -4351,7 +4551,7 @@
                 // 1. Cancelled or Rescheduled stays as is.
                 // 2. Completed / Visited / Confirmed stays as completed.
                 // 3. In consultation stays as in consultation.
-                // 4. Default is waiting.
+                // 4. Preserve active custom OP statuses; otherwise default to waiting.
                 var rawVisitStatus = r.visit_status?.Trim().ToUpperInvariant() ?? "";
                 string effectiveStatus;
                 if (rawVisitStatus is "CANCELLED" or "CANCELED" or "NOT ATTENDED")
@@ -4372,6 +4572,15 @@
                 }
                 else if ((OpStatusOrderStartsWithBooking || ShowAllStatusPatients) &&
                          GetStatusCode(rawVisitStatus) is ("BOOKED" or "REPORT" or "ARRIVED"))
+                {
+                    effectiveStatus = GetStatusCode(rawVisitStatus);
+                }
+                else if (rawVisitStatus is not ("BOOKING" or "BOOKED" or "REPORT" or "REPORT ARRIVED" or "REPORT_ARRIVED" or "ARRIVED") &&
+                         OrderedOpStatusOptions.Any(status =>
+                             string.Equals(
+                                 GetStatusCode(GetOpStatusIdentifier(status)),
+                                 GetStatusCode(rawVisitStatus),
+                                 StringComparison.OrdinalIgnoreCase)))
                 {
                     effectiveStatus = GetStatusCode(rawVisitStatus);
                 }
@@ -4511,7 +4720,7 @@
         }
     }
 
-    private List<DoctorBookingListModel> GetBaseFilteredBookings()
+    private List<DoctorBookingListModel> GetBaseFilteredBookings(bool applyStatusFilter = true)
     {
         var result = todayBookings;
 
@@ -4529,7 +4738,15 @@
         }
 
         // Apply Status Filter
-        if (statusFilter != "ALL")
+        if (applyStatusFilter && selectedStatusFilters.Count > 0)
+        {
+            result = result
+                .Where(booking =>
+                    selectedStatusFilters.Contains(GetStatusCode(booking.booking_status)) &&
+                    selectedStatusRegistrationIds?.Contains(booking.op_id) != false)
+                .ToList();
+        }
+        else if (applyStatusFilter && statusFilter != "ALL" && statusFilter != "MULTIPLE")
         {
             if (statusFilter.Equals("COMPLETED", StringComparison.OrdinalIgnoreCase))
             {

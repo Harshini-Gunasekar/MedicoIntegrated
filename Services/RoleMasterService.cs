@@ -19,6 +19,7 @@ namespace Booking.Services
             { "General", "bi-speedometer2" },
             { "OP Portal", "bi-door-open-fill" },
             { "IP Portal", "bi-hospital-fill" },
+            { "Medical Certificate", "bi-file-earmark-medical-fill" },
             { "Operation Theatre", "bi-heart-pulse-fill" },
             { "Billing Portal", "bi-credit-card-2-front-fill" },
             { "Laboratory", "bi-eyedropper" },
@@ -67,6 +68,14 @@ namespace Booking.Services
                     var data = await response.Content.ReadFromJsonAsync<List<RolePermissionItem>>(cancellationToken: cts.Token);
                     if (data != null && data.Any())
                     {
+                        foreach (var item in data)
+                        {
+                            if (item.Role_id is 1105 or 1106 or 1107)
+                            {
+                                item.Sub_module = "Pharmacy Due Collection";
+                            }
+                        }
+
                         var defaults = RoleCatalogDefaults.GetDefaultPermissions();
                         var existingIds = new HashSet<long>(data.Select(d => d.Role_id));
                         foreach (var def in defaults)
@@ -592,6 +601,7 @@ namespace Booking.Services
             if (norm == "doctorportal" && (_permittedMainModules.Contains("doctor") || _permittedMainModules.Contains("doctors") || _permittedMainModules.Contains("doctorportal") || _permittedMainModules.Contains("clinical"))) return true;
             if (norm == "vitals" && (_permittedMainModules.Contains("vital") || _permittedMainModules.Contains("vitals") || _permittedMainModules.Contains("vitalpage"))) return true;
             if (norm == "adminportal" && (_permittedMainModules.Contains("admin") || _permittedMainModules.Contains("administration") || _permittedMainModules.Contains("adminportal"))) return true;
+            if (norm == "medicalcertificate" && (_permittedMainModules.Contains("medicalcertificate") || _permittedRoleIds.Any(id => id >= 1109 && id <= 1121))) return true;
 
             return false;
         }
@@ -619,6 +629,42 @@ namespace Booking.Services
 
             var normMain = NormalizeKey(main);
             var normSub = NormalizeKey(sub);
+
+            // Disambiguate Pharmacy Due Collection vs Billing Due Collection
+            if (normMain == "pharmacy" && (normSub == "pharmacyduecollection" || normSub == "duecollection"))
+            {
+                return _permittedRoleIds.Any(id => id is 1105 or 1106 or 1107) ||
+                       _permittedSubModules.Contains("pharmacy::pharmacyduecollection") ||
+                       _permittedSubModules.Contains("pharmacy::duecollection");
+            }
+
+            // Disambiguate Medical Certificate submodules cleanly (avoid collision with Inventory Category Master)
+            if (normSub == "medicalcertificate" || normSub == "medicalcertificates")
+            {
+                if (!string.IsNullOrEmpty(normMain) && normMain != "medicalcertificate")
+                    return false;
+                return _permittedRoleIds.Any(id => id >= 1109 && id <= 1113) ||
+                       _permittedSubModules.Contains("medicalcertificate::medicalcertificate") ||
+                       _permittedSubModules.Contains("medicalcertificate");
+            }
+            if (normSub == "certificatecategorymaster" || normSub == "medicalcertificatecategorymaster" || normSub == "medicalcategorymaster" ||
+                (normMain == "medicalcertificate" && normSub == "categorymaster"))
+            {
+                if (!string.IsNullOrEmpty(normMain) && normMain != "medicalcertificate")
+                    return false;
+                return _permittedRoleIds.Any(id => id >= 1114 && id <= 1117) ||
+                       _permittedSubModules.Contains("medicalcertificate::certificatecategorymaster") ||
+                       _permittedSubModules.Contains("certificatecategorymaster");
+            }
+            if (normSub == "certificatetemplatemaster" || normSub == "medicalcertificatetemplate" || normSub == "medicaltemplatemaster" ||
+                (normMain == "medicalcertificate" && normSub == "templatemaster"))
+            {
+                if (!string.IsNullOrEmpty(normMain) && normMain != "medicalcertificate")
+                    return false;
+                return _permittedRoleIds.Any(id => id >= 1118 && id <= 1121) ||
+                       _permittedSubModules.Contains("medicalcertificate::certificatetemplatemaster") ||
+                       _permittedSubModules.Contains("certificatetemplatemaster");
+            }
 
             // Disambiguate colliding submodules across departments first
             if (normSub == "slotmaster" || normSub == "slots" || normSub == "slot")
@@ -833,7 +879,7 @@ namespace Booking.Services
             var normSub = NormalizeKey(subModule);
             var normAct = NormalizeKey(actionName);
             if (_permittedActions.Contains($"{subModule.Trim()}::{actionName.Trim()}") || _permittedActions.Contains($"{normSub}::{normAct}")) return true;
-            return HasAction("IP Portal", subModule, actionName) || HasAction("OP Portal", subModule, actionName) || HasAction("Inventory", subModule, actionName) || HasAction("Billing Portal", subModule, actionName) || HasAction("Pharmacy", subModule, actionName) || HasAction("Doctor Portal", subModule, actionName) || HasAction("Vitals", subModule, actionName) || HasAction("Admin Portal", subModule, actionName) || HasAction("Laboratory", subModule, actionName);
+            return HasAction("IP Portal", subModule, actionName) || HasAction("OP Portal", subModule, actionName) || HasAction("Inventory", subModule, actionName) || HasAction("Billing Portal", subModule, actionName) || HasAction("Pharmacy", subModule, actionName) || HasAction("Doctor Portal", subModule, actionName) || HasAction("Vitals", subModule, actionName) || HasAction("Admin Portal", subModule, actionName) || HasAction("Laboratory", subModule, actionName) || HasAction("Medical Certificate", subModule, actionName);
         }
 
         public bool HasAction(string mainModule, string subModule, string actionName)
@@ -891,7 +937,9 @@ namespace Booking.Services
                 bool isOpMain = normMain == "opportal" || normMain == "op" || normMain == "outpatient" || normMain == "reception";
                 bool isBillingMain = normMain == "billingportal" || normMain == "billing" || normMain == "cash" || normMain == "accounts";
                 bool isLabMain = normMain == "laboratory" || normMain == "lab" || normMain == "diagnostics";
+                bool isMedicalCertMain = normMain == "medicalcertificate";
 
+                if (isMedicalCertMain && CheckMedicalCertificateRoleAction(normSub, normAct)) return true;
                 if (isDoctorMain && CheckDoctorRoleAction(normSub, normAct)) return true;
                 if (isVitalsMain && CheckVitalsRoleAction(normSub, normAct)) return true;
                 if (isOpMain && CheckOPRoleAction(normSub, normAct)) return true;
@@ -937,6 +985,7 @@ namespace Booking.Services
                 if (CheckAdminRoleAction(normSub, normAct)) return true;
                 if (CheckBillingReportsRoleAction(normSub, normAct)) return true;
                 if (CheckLaboratoryRoleAction(normSub, normAct)) return true;
+                if (CheckMedicalCertificateRoleAction(normSub, normAct)) return true;
 
                 return false;
             }
@@ -1309,6 +1358,39 @@ namespace Booking.Services
             if ((normSub == "machinemaster" || normSub == "machines") && (normAct == "create" || normAct == "add") && _permittedRoleIds.Contains(574)) return true;
             if ((normSub == "machinemaster" || normSub == "machines") && (normAct == "edit" || normAct == "update") && _permittedRoleIds.Contains(575)) return true;
             if ((normSub == "machinemaster" || normSub == "machines") && (normAct == "delete" || normAct == "cancel") && _permittedRoleIds.Contains(576)) return true;
+
+            return false;
+        }
+
+        private bool CheckMedicalCertificateRoleAction(string normSub, string normAct)
+        {
+            // 1. Medical Certificate (1109 - 1113): View, Create, Update, Delete, Print
+            if (normSub == "medicalcertificate" || normSub == "medicalcertificates")
+            {
+                if ((normAct == "view" || normAct == "list") && _permittedRoleIds.Contains(1109)) return true;
+                if ((normAct == "create" || normAct == "add") && _permittedRoleIds.Contains(1110)) return true;
+                if ((normAct == "update" || normAct == "edit") && _permittedRoleIds.Contains(1111)) return true;
+                if ((normAct == "delete" || normAct == "cancel") && _permittedRoleIds.Contains(1112)) return true;
+                if ((normAct == "print" || normAct == "printpdf" || normAct == "printreport") && _permittedRoleIds.Contains(1113)) return true;
+            }
+
+            // 2. Certificate Category Master (1114 - 1117): View, Create, Edit, Delete
+            if (normSub == "certificatecategorymaster" || normSub == "medicalcertificatecategorymaster" || normSub == "medicalcategorymaster" || normSub == "categorymaster")
+            {
+                if ((normAct == "view" || normAct == "list") && _permittedRoleIds.Contains(1114)) return true;
+                if ((normAct == "create" || normAct == "add") && _permittedRoleIds.Contains(1115)) return true;
+                if ((normAct == "edit" || normAct == "update") && _permittedRoleIds.Contains(1116)) return true;
+                if ((normAct == "delete" || normAct == "cancel") && _permittedRoleIds.Contains(1117)) return true;
+            }
+
+            // 3. Certificate Template Master (1118 - 1121): View, Create, Edit, Delete
+            if (normSub == "certificatetemplatemaster" || normSub == "medicalcertificatetemplate" || normSub == "medicaltemplatemaster" || normSub == "templatemaster")
+            {
+                if ((normAct == "view" || normAct == "list") && _permittedRoleIds.Contains(1118)) return true;
+                if ((normAct == "create" || normAct == "add") && _permittedRoleIds.Contains(1119)) return true;
+                if ((normAct == "edit" || normAct == "update") && _permittedRoleIds.Contains(1120)) return true;
+                if ((normAct == "delete" || normAct == "cancel") && _permittedRoleIds.Contains(1121)) return true;
+            }
 
             return false;
         }

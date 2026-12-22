@@ -1,0 +1,186 @@
+@using Booking.Services
+@using SharedComponents.Rcl.Services
+@inject OfficeBridge Bridge
+@inject TenantSessionState Tenant
+@inject IJSRuntime JS
+@implements IAsyncDisposable
+
+<div class="office-viewport">
+    <div id="@id" class="office-editor"></div>
+    @if (ready && draftStatus is not null)
+    {
+        <span class="office-draft-status" role="status">@draftStatus</span>
+    }
+    @if (!ready)
+    {
+        <div class="office-loading" role="status">
+            @if (opening)
+            {
+                <DnaLoader IsLoading="true" Overlay="false" Message="Loading document..." />
+            }
+            else
+            {
+                @status
+            }
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter] public string? DraftScope { get; set; }
+    [Parameter] public byte[]? Bytes { get; set; }
+    [Parameter] public string Title { get; set; } = "Document.docx";
+    [Parameter] public bool AllowPrint { get; set; }
+    [Parameter] public bool ReadOnly { get; set; }
+    [Parameter] public EventCallback Ready { get; set; }
+
+    private string? DraftKey => ReadOnly || string.IsNullOrWhiteSpace(DraftScope) || string.IsNullOrWhiteSpace(Tenant.TenantCode)
+        ? null
+        : $"{Tenant.TenantCode}:{Tenant.UserCode}:{DraftScope}";
+    private readonly string id = "office" + Guid.NewGuid().ToString("N");
+    private DotNetObjectReference<OfficeCanvas>? reference;
+    private OfficeBridge.Session? session;
+    private bool ready;
+    private bool opening = true;
+    private string status = "Opening ONLYOFFICE...";
+    private string? draftStatus;
+
+    protected override void OnParametersSet()
+    {
+        if (session is not null && session.DraftKey != DraftKey)
+        {
+            Bridge.ResetDraft(session, DraftKey);
+        }
+    }
+
+    [JSInvokable]
+    public void Changed()
+    {
+        if (session is not null)
+        {
+            Bridge.MarkChanged(session);
+        }
+    }
+
+    [JSInvokable]
+    public async Task<bool> Checkpoint(string url)
+    {
+        var saved = false;
+        try
+        {
+            saved = session is not null && await Bridge.Snapshot(session, url);
+        }
+        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException or InvalidDataException)
+        {
+            status = "Temporary draft could not be saved.";
+        }
+
+        draftStatus = saved ? "Temporary draft saved" : "Draft pending - keep this tab open";
+        await InvokeAsync(StateHasChanged);
+        return saved;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        try
+        {
+            var bytes = Bytes ?? OfficeBridge.Blank();
+            var key = DraftKey;
+            reference = DotNetObjectReference.Create(this);
+            var restored = false;
+            if (key is not null && Bridge.Recover(key) is { } recovery)
+            {
+                restored = await JS.InvokeAsync<bool>(
+                    "confirm",
+                    "Restore the temporary draft for this document? Cancel discards this draft.");
+                if (restored)
+                {
+                    bytes = recovery;
+                    draftStatus = "Draft restored - save to confirm";
+                }
+                else
+                {
+                    Bridge.Discard(key);
+                }
+            }
+
+            OfficeBridge.Validate(bytes, Title);
+            session = Bridge.Open(bytes, Title);
+            session.DraftKey = key;
+            session.Changed = restored;
+            await JS.InvokeVoidAsync(
+                "onlyOfficeEditor.open",
+                id,
+                Bridge.Server + "/web-apps/apps/api/documents/api.js",
+                Bridge.Settings(session, ReadOnly, AllowPrint),
+                reference,
+                key is not null);
+            ready = true;
+            opening = false;
+            await Ready.InvokeAsync();
+        }
+        catch (Exception exception) when (exception is InvalidDataException or InvalidOperationException or JSException or HttpRequestException or TaskCanceledException)
+        {
+            opening = false;
+            status = "Could not open ONLYOFFICE. Check the document server, secrets, and callback URL.";
+            if (exception is JSException)
+            {
+                status += " " + exception.Message.Split('\n')[0];
+            }
+        }
+
+        await InvokeAsync(StateHasChanged);
+    }
+
+    public async Task<byte[]> Export()
+    {
+        if (!ready || ReadOnly)
+        {
+            throw new InvalidOperationException("The document is not ready for export.");
+        }
+
+        var extension = Path.GetExtension(Title).TrimStart('.').ToLowerInvariant();
+        var url = await JS.InvokeAsync<string>("onlyOfficeEditor.exportFile", id, extension);
+        return await Bridge.Fetch(url, Title);
+    }
+
+    public ValueTask<bool> Dirty() => ready
+        ? JS.InvokeAsync<bool>("onlyOfficeEditor.dirty", id)
+        : ValueTask.FromResult(false);
+
+    public async ValueTask Saved()
+    {
+        if (session is not null)
+        {
+            Bridge.ResetDraft(session, DraftKey);
+        }
+        draftStatus = null;
+        await JS.InvokeVoidAsync("onlyOfficeEditor.saved", id);
+    }
+
+    public void DiscardDraft()
+    {
+        if (session is not null)
+        {
+            Bridge.ResetDraft(session, null);
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        Bridge.Close(session);
+        reference?.Dispose();
+        try
+        {
+            await JS.InvokeVoidAsync("onlyOfficeEditor.destroy", id);
+        }
+        catch (JSDisconnectedException)
+        {
+        }
+    }
+}

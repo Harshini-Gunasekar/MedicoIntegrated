@@ -1,0 +1,742 @@
+@page "/document-manager"
+@rendermode @(new InteractiveServerRenderMode(prerender: false))
+@using Minio
+@using Minio.DataModel.Args
+@using Minio.Exceptions
+@using Booking.Services
+@using SharedComponents.Rcl.Services
+@implements IDisposable
+@inject IConfiguration Configuration
+@inject TenantSessionState Tenant
+@inject ProtectedLocalStorage SessionStorage
+@inject IJSRuntime JS
+@inject ILogger<DocumentManager> Logger
+
+<PageTitle>Word Document Manager</PageTitle>
+
+<section class="document-manager">
+    <header class="document-manager-header">
+        <div class="document-header-brand">
+            <div class="document-header-icon" aria-hidden="true">
+                <i class="bi bi-file-earmark-word-fill"></i>
+            </div>
+            <div class="document-header-copy">
+                <span class="document-manager-eyebrow">ONLYOFFICE</span>
+                <h1>Word Document Manager</h1>
+                <p>@(storage is not null ? "Manage and edit tenant documents stored in MinIO." : "Create, open, edit, and download Word documents directly in ONLYOFFICE.")</p>
+            </div>
+        </div>
+        @if (authorized)
+        {
+            <div class="document-header-actions">
+                <button type="button" class="document-button document-button-secondary" @onclick="OpenNewDocument" disabled="@busy">
+                    <i class="bi bi-file-earmark-plus"></i>
+                    <span>New Word Document</span>
+                </button>
+                <label class="document-upload-button @(busy ? "is-disabled" : null)">
+                    <InputFile OnChange="UploadOrOpenDocument" accept=".doc,.docx" disabled="@busy" />
+                    <span class="document-upload-label">
+                        <i class="bi bi-upload"></i>
+                        <span>@(storage is not null ? "Upload Word file" : "Open Word file")</span>
+                    </span>
+                </label>
+            </div>
+        }
+    </header>
+
+    @if (!string.IsNullOrWhiteSpace(message))
+    {
+        <div class="document-notice @(isError ? "document-notice-error" : "document-notice-success")" role="status">
+            @message
+        </div>
+    }
+
+    @if (checkingAccess)
+    {
+        <div class="document-loading"><DnaLoader IsLoading="true" Overlay="false" Message="Checking access..." /></div>
+    }
+    else if (!authorized)
+    {
+        <div class="document-empty">
+            <i class="bi bi-shield-lock"></i>
+            <h2>Administrator access required</h2>
+            <p>Sign in with an administrator account to manage tenant documents.</p>
+        </div>
+    }
+    else if (editorOpen)
+    {
+        <div class="document-editor-panel">
+            <div class="document-editor-toolbar">
+                <div class="document-editor-file">
+                    <div class="document-editor-file-icon" aria-hidden="true">
+                        <i class="bi bi-file-earmark-word-fill"></i>
+                    </div>
+                    <div class="document-editor-file-meta">
+                        <strong>@selectedTitle</strong>
+                        <span>@(storage is not null ? "Changes are temporary until you save to MinIO." : "MinIO is not configured. Edit freely and download the Word file, or configure MinIO when ready to store.")</span>
+                    </div>
+                </div>
+                <div class="document-actions">
+                    <button type="button" class="document-button @(storage is null ? "document-button-primary" : "document-button-secondary")" @onclick="DownloadDocument" disabled="@busy">
+                        <i class="bi bi-download"></i>
+                        <span>Download</span>
+                    </button>
+                    @if (storage is not null)
+                    {
+                        <button type="button" class="document-button document-button-primary" @onclick="SaveChanges" disabled="@busy">
+                            <i class="bi bi-cloud-check"></i>
+                            <span>Save to MinIO</span>
+                        </button>
+                    }
+                    <button type="button" class="document-button document-button-ghost" @onclick="CloseEditor" disabled="@busy">
+                        <i class="bi bi-x-lg"></i>
+                        <span>Close</span>
+                    </button>
+                </div>
+            </div>
+            <div class="document-editor">
+                <OfficeCanvas @key="editorRevision"
+                              @ref="officeCanvas"
+                              Bytes="documentBytes"
+                              Title="@selectedTitle"
+                              DraftScope="@(string.IsNullOrEmpty(selectedObjectKey) ? null : selectedObjectKey)" />
+            </div>
+        </div>
+    }
+    else if (storage is null)
+    {
+        <div class="document-empty">
+            <i class="bi bi-file-earmark-word"></i>
+            <h2>Word Document Manager</h2>
+            <p>Create a new Word document or open a local .doc / .docx file in ONLYOFFICE without MinIO.</p>
+            <div class="document-empty-actions">
+                <button type="button" class="document-button document-button-primary" @onclick="OpenNewDocument" disabled="@busy">
+                    <i class="bi bi-file-earmark-plus"></i> New Word Document
+                </button>
+            </div>
+            @if (!string.IsNullOrWhiteSpace(configurationError))
+            {
+                <p class="document-config-help">@configurationError Set DocumentManager:Minio:Endpoint, AccessKey, SecretKey, and Bucket when you are ready to store files in MinIO.</p>
+            }
+        </div>
+    }
+    else
+    {
+        <div class="document-browser">
+            <div class="document-browser-toolbar">
+                <div class="document-breadcrumbs">
+                    <button class="document-link" @onclick="GoToRoot">Documents</button>
+                    @if (!string.IsNullOrEmpty(currentFolder))
+                    {
+                        <span>/</span>
+                        <strong>@currentFolder.TrimEnd('/').Split('/').Last()</strong>
+                    }
+                </div>
+                <div class="document-actions">
+                    @if (!string.IsNullOrEmpty(currentFolder))
+                    {
+                        <button class="document-button" @onclick="GoToParent">Back</button>
+                    }
+                    <button class="document-button" @onclick="CreateFolder" disabled="@busy">
+                        <i class="bi bi-folder-plus"></i> New folder
+                    </button>
+                    <button class="document-button" @onclick="LoadFiles" disabled="@busy">
+                        <i class="bi bi-arrow-clockwise"></i> Refresh
+                    </button>
+                </div>
+            </div>
+
+            @if (loading)
+            {
+                <div class="document-loading"><DnaLoader IsLoading="true" Overlay="false" Message="Loading documents..." /></div>
+            }
+            else if (folders.Count == 0 && files.Count == 0)
+            {
+                <div class="document-empty">
+                    <i class="bi bi-folder2-open"></i>
+                    <h2>This folder is empty</h2>
+                    <p>Upload a Word document or create a folder to get started.</p>
+                </div>
+            }
+            else
+            {
+                <div class="document-list">
+                    @foreach (var folder in folders)
+                    {
+                        <div class="document-row" @key="folder.Key">
+                            <button class="document-item" @onclick="() => OpenFolder(folder.Name)">
+                                <i class="bi bi-folder-fill document-folder-icon"></i>
+                                <span>@folder.Name</span>
+                            </button>
+                            <button class="document-icon-button" title="Delete folder" @onclick="() => DeleteFolder(folder.Key)">
+                                <i class="bi bi-trash"></i>
+                            </button>
+                        </div>
+                    }
+                    @foreach (var file in files)
+                    {
+                        <div class="document-row" @key="file.Key">
+                            <button class="document-item" @onclick="() => OpenDocument(file.Key, file.Name)">
+                                <i class="bi bi-file-earmark-word document-word-icon"></i>
+                                <span>@file.Name</span>
+                                <small>@FormatSize(file.Size)</small>
+                            </button>
+                            <button class="document-icon-button" title="Delete document" @onclick="() => DeleteFile(file.Key)">
+                                <i class="bi bi-trash"></i>
+                            </button>
+                        </div>
+                    }
+                </div>
+            }
+        </div>
+    }
+</section>
+
+@code {
+    private const long MaxUploadBytes = 10 * 1024 * 1024;
+    private IMinioClient? storage;
+    private OfficeCanvas? officeCanvas;
+    private readonly List<DocumentEntry> folders = new();
+    private readonly List<DocumentEntry> files = new();
+    private string bucket = string.Empty;
+    private string tenantRoot = string.Empty;
+    private string currentFolder = string.Empty;
+    private string configurationError = string.Empty;
+    private string message = string.Empty;
+    private string selectedObjectKey = string.Empty;
+    private string selectedTitle = string.Empty;
+    private byte[]? documentBytes;
+    private bool checkingAccess = true;
+    private bool authorized;
+    private bool loading;
+    private bool busy;
+    private bool editorOpen;
+    private bool isError;
+    private int editorRevision;
+
+    protected override async Task OnInitializedAsync()
+    {
+        authorized = Tenant.IsAuthenticated &&
+            await UserPermissionHelper.IsAdminAsync(null, Tenant, SessionStorage);
+        checkingAccess = false;
+        if (!authorized)
+        {
+            return;
+        }
+
+        if (!TryConfigureStorage())
+        {
+            OpenNewDocument();
+            return;
+        }
+
+        await LoadFiles();
+    }
+
+    private bool TryConfigureStorage()
+    {
+        var section = Configuration.GetSection("DocumentManager:Minio");
+        var endpoint = section["Endpoint"];
+        var accessKey = section["AccessKey"];
+        var secretKey = section["SecretKey"];
+        bucket = section["Bucket"] ?? string.Empty;
+        var useSsl = !bool.TryParse(section["UseSSL"], out var configuredSsl) || configuredSsl;
+
+        if (string.IsNullOrWhiteSpace(endpoint) ||
+            string.IsNullOrWhiteSpace(accessKey) ||
+            string.IsNullOrWhiteSpace(secretKey) ||
+            string.IsNullOrWhiteSpace(bucket))
+        {
+            configurationError = "MinIO connection settings are missing.";
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(Tenant.TenantCode) ||
+            Tenant.TenantCode is "." or ".." ||
+            !System.Text.RegularExpressions.Regex.IsMatch(Tenant.TenantCode, "^[A-Za-z0-9._-]+$"))
+        {
+            configurationError = "A valid tenant code is required to scope document storage.";
+            return false;
+        }
+
+        try
+        {
+            storage = new MinioClient()
+                .WithEndpoint(endpoint)
+                .WithCredentials(accessKey, secretKey)
+                .WithSSL(useSsl)
+                .Build();
+            tenantRoot = $"{Tenant.TenantCode}/";
+            currentFolder = string.Empty;
+            return true;
+        }
+        catch (ArgumentException exception)
+        {
+            Logger.LogError(exception, "Invalid MinIO endpoint configuration.");
+            configurationError = "The MinIO endpoint configuration is invalid.";
+            return false;
+        }
+    }
+
+    private async Task LoadFiles()
+    {
+        if (storage is null)
+        {
+            return;
+        }
+
+        loading = true;
+        ClearMessage();
+        folders.Clear();
+        files.Clear();
+        try
+        {
+            if (!await storage.BucketExistsAsync(new BucketExistsArgs().WithBucket(bucket)))
+            {
+                SetError($"MinIO bucket '{bucket}' does not exist. Create it or configure an existing bucket.");
+                return;
+            }
+
+            var prefix = tenantRoot + currentFolder;
+            var args = new ListObjectsArgs()
+                .WithBucket(bucket)
+                .WithPrefix(prefix)
+                .WithRecursive(false);
+            await foreach (var item in storage.ListObjectsEnumAsync(args))
+            {
+                if (!item.Key.StartsWith(tenantRoot, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                var relativeKey = item.Key[tenantRoot.Length..];
+                if (string.IsNullOrEmpty(relativeKey) ||
+                    !relativeKey.StartsWith(currentFolder, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                var relativeToFolder = relativeKey[currentFolder.Length..];
+                if (string.IsNullOrEmpty(relativeToFolder))
+                {
+                    continue;
+                }
+
+                if (item.IsDir || relativeToFolder.EndsWith("/", StringComparison.Ordinal))
+                {
+                    var name = relativeToFolder.TrimEnd('/');
+                    if (!name.Contains('/') && name is not "." and not "..")
+                    {
+                        folders.Add(new DocumentEntry(item.Key, name, 0));
+                    }
+                }
+                else if (!relativeToFolder.Contains('/') &&
+                         (relativeToFolder.EndsWith(".docx", StringComparison.OrdinalIgnoreCase) ||
+                          relativeToFolder.EndsWith(".doc", StringComparison.OrdinalIgnoreCase)))
+                {
+                    files.Add(new DocumentEntry(item.Key, relativeToFolder, item.Size));
+                }
+            }
+        }
+        catch (MinioException exception)
+        {
+            Logger.LogError(exception, "Could not list documents from the configured MinIO bucket.");
+            SetError("Could not load documents from MinIO. Check the endpoint, bucket, and credentials.");
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    private void OpenNewDocument()
+    {
+        ClearMessage();
+        documentBytes = OfficeBridge.Blank();
+        selectedObjectKey = string.Empty;
+        selectedTitle = "Document.docx";
+        editorRevision++;
+        editorOpen = true;
+    }
+
+    private async Task UploadOrOpenDocument(InputFileChangeEventArgs args)
+    {
+        var file = args.File;
+        var title = Path.GetFileName(file.Name);
+        if (!IsWordFile(title))
+        {
+            SetError("Only .doc and .docx files can be opened.");
+            return;
+        }
+
+        if (file.Size <= 0 || file.Size > MaxUploadBytes)
+        {
+            SetError("Word documents must be between 1 byte and 10 MB.");
+            return;
+        }
+
+        busy = true;
+        ClearMessage();
+        try
+        {
+            await using var source = file.OpenReadStream(MaxUploadBytes);
+            using var output = new MemoryStream();
+            await source.CopyToAsync(output);
+            var bytes = output.ToArray();
+            OfficeBridge.Validate(bytes, title);
+
+            if (storage is null)
+            {
+                documentBytes = bytes;
+                selectedObjectKey = string.Empty;
+                selectedTitle = title;
+                editorRevision++;
+                editorOpen = true;
+                return;
+            }
+
+            var key = tenantRoot + currentFolder + title;
+            await using var upload = new MemoryStream(bytes, writable: false);
+            await storage.PutObjectAsync(new PutObjectArgs()
+                .WithBucket(bucket)
+                .WithObject(key)
+                .WithStreamData(upload)
+                .WithObjectSize(bytes.Length)
+                .WithContentType(ContentTypeFor(title)));
+            await LoadFiles();
+            if (!isError)
+            {
+                SetSuccess($"Uploaded {title}.");
+            }
+        }
+        catch (Exception exception) when (exception is InvalidDataException or IOException or MinioException)
+        {
+            Logger.LogError(exception, "Could not process Word document {FileName}", title);
+            SetError(exception is InvalidDataException ? exception.Message : "Could not upload the document to MinIO.");
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task DownloadDocument()
+    {
+        if (officeCanvas is null)
+        {
+            SetError("The document editor is not ready to download.");
+            return;
+        }
+
+        busy = true;
+        ClearMessage();
+        try
+        {
+            var bytes = await officeCanvas.Export();
+            var title = string.IsNullOrWhiteSpace(selectedTitle) ? "Document.docx" : selectedTitle;
+            OfficeBridge.Validate(bytes, title);
+            await JS.InvokeVoidAsync(
+                "onlyOfficeEditor.downloadBytes",
+                title,
+                Convert.ToBase64String(bytes),
+                ContentTypeFor(title));
+        }
+        catch (Exception exception) when (exception is InvalidDataException or InvalidOperationException or JSException or HttpRequestException or TaskCanceledException)
+        {
+            Logger.LogError(exception, "Could not download Word document {Title}", selectedTitle);
+            SetError(exception is InvalidDataException or InvalidOperationException ? exception.Message : "Could not download the document.");
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task OpenDocument(string objectKey, string title)
+    {
+        if (storage is null || !objectKey.StartsWith(tenantRoot, StringComparison.Ordinal))
+        {
+            SetError("The selected document is outside the current tenant.");
+            return;
+        }
+
+        busy = true;
+        ClearMessage();
+        try
+        {
+            var listedFile = files.FirstOrDefault(file => string.Equals(file.Key, objectKey, StringComparison.Ordinal));
+            if (listedFile is null || listedFile.Size == 0 || listedFile.Size > (ulong)MaxUploadBytes)
+            {
+                SetError("The selected document is missing or exceeds the 10 MB limit.");
+                return;
+            }
+
+            using var output = new MemoryStream();
+            await storage.GetObjectAsync(new GetObjectArgs()
+                .WithBucket(bucket)
+                .WithObject(objectKey)
+                .WithCallbackStream(stream => stream.CopyTo(output)));
+            documentBytes = output.ToArray();
+            OfficeBridge.Validate(documentBytes, title);
+            selectedObjectKey = objectKey;
+            selectedTitle = title;
+            editorRevision++;
+            editorOpen = true;
+        }
+        catch (Exception exception) when (exception is InvalidDataException or IOException or MinioException)
+        {
+            Logger.LogError(exception, "Could not open Word document {ObjectKey}", objectKey);
+            SetError(exception is InvalidDataException ? exception.Message : "Could not open this document from MinIO.");
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task SaveChanges()
+    {
+        if (storage is null || officeCanvas is null)
+        {
+            SetError("MinIO storage or the document editor is not ready to save.");
+            return;
+        }
+
+        var objectKeyToSave = !string.IsNullOrEmpty(selectedObjectKey)
+            ? selectedObjectKey
+            : tenantRoot + currentFolder + (string.IsNullOrWhiteSpace(selectedTitle) ? "Document.docx" : Path.GetFileName(selectedTitle));
+
+        busy = true;
+        ClearMessage();
+        try
+        {
+            var bytes = await officeCanvas.Export();
+            OfficeBridge.Validate(bytes, selectedTitle);
+            await using var upload = new MemoryStream(bytes, writable: false);
+            await storage.PutObjectAsync(new PutObjectArgs()
+                .WithBucket(bucket)
+                .WithObject(objectKeyToSave)
+                .WithStreamData(upload)
+                .WithObjectSize(bytes.Length)
+                .WithContentType(ContentTypeFor(selectedTitle)));
+            selectedObjectKey = objectKeyToSave;
+            await officeCanvas.Saved();
+            SetSuccess($"Saved {selectedTitle} to MinIO.");
+        }
+        catch (Exception exception) when (exception is InvalidDataException or IOException or InvalidOperationException or JSException or MinioException or HttpRequestException or TaskCanceledException)
+        {
+            Logger.LogError(exception, "Could not save Word document {ObjectKey}", objectKeyToSave);
+            SetError(exception is InvalidDataException or InvalidOperationException ? exception.Message : "Could not save the document to MinIO.");
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task CloseEditor()
+    {
+        if (officeCanvas is not null && await officeCanvas.Dirty())
+        {
+            var discard = await JS.InvokeAsync<bool>("confirm", "Discard unsaved changes and close this document?");
+            if (!discard)
+            {
+                return;
+            }
+            officeCanvas.DiscardDraft();
+        }
+
+        editorOpen = false;
+        documentBytes = null;
+        selectedObjectKey = string.Empty;
+        selectedTitle = string.Empty;
+        if (storage is not null)
+        {
+            await LoadFiles();
+        }
+    }
+
+    private async Task CreateFolder()
+    {
+        if (storage is null)
+        {
+            return;
+        }
+
+        var name = await JS.InvokeAsync<string?>("prompt", "Folder name:");
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return;
+        }
+
+        name = name.Trim();
+        if (name is "." or ".." || name.IndexOfAny(new[] { '/', '\\' }) >= 0 ||
+            name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+        {
+            SetError("Enter a folder name without path separators or invalid characters.");
+            return;
+        }
+
+        busy = true;
+        try
+        {
+            await using var empty = new MemoryStream(Array.Empty<byte>());
+            await storage.PutObjectAsync(new PutObjectArgs()
+                .WithBucket(bucket)
+                .WithObject(tenantRoot + currentFolder + name + "/")
+                .WithStreamData(empty)
+                .WithObjectSize(0)
+                .WithContentType("application/x-directory"));
+            await LoadFiles();
+            if (!isError)
+            {
+                SetSuccess($"Created folder {name}.");
+            }
+        }
+        catch (MinioException exception)
+        {
+            Logger.LogError(exception, "Could not create document folder {FolderName}", name);
+            SetError("Could not create the folder in MinIO.");
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task DeleteFile(string objectKey)
+    {
+        if (storage is null || !objectKey.StartsWith(tenantRoot, StringComparison.Ordinal))
+        {
+            SetError("The selected document is outside the current tenant.");
+            return;
+        }
+
+        if (!await JS.InvokeAsync<bool>("confirm", "Delete this Word document?"))
+        {
+            return;
+        }
+
+        try
+        {
+            await storage.RemoveObjectAsync(new RemoveObjectArgs().WithBucket(bucket).WithObject(objectKey));
+            await LoadFiles();
+            if (!isError)
+            {
+                SetSuccess("Document deleted.");
+            }
+        }
+        catch (MinioException exception)
+        {
+            Logger.LogError(exception, "Could not delete document {ObjectKey}", objectKey);
+            SetError("Could not delete the document from MinIO.");
+        }
+    }
+
+    private async Task DeleteFolder(string folderKey)
+    {
+        if (storage is null || !folderKey.StartsWith(tenantRoot, StringComparison.Ordinal))
+        {
+            SetError("The selected folder is outside the current tenant.");
+            return;
+        }
+
+        if (!await JS.InvokeAsync<bool>("confirm", "Delete this folder and all of its contents?"))
+        {
+            return;
+        }
+
+        busy = true;
+        try
+        {
+            var args = new ListObjectsArgs().WithBucket(bucket).WithPrefix(folderKey).WithRecursive(true);
+            await foreach (var item in storage.ListObjectsEnumAsync(args))
+            {
+                if (item.Key.StartsWith(tenantRoot, StringComparison.Ordinal))
+                {
+                    await storage.RemoveObjectAsync(new RemoveObjectArgs().WithBucket(bucket).WithObject(item.Key));
+                }
+            }
+            await storage.RemoveObjectAsync(new RemoveObjectArgs().WithBucket(bucket).WithObject(folderKey));
+            await LoadFiles();
+            if (!isError)
+            {
+                SetSuccess("Folder deleted.");
+            }
+        }
+        catch (MinioException exception)
+        {
+            Logger.LogError(exception, "Could not delete folder {FolderKey}", folderKey);
+            SetError("Could not delete the folder from MinIO.");
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    private async Task OpenFolder(string name)
+    {
+        if (name is "." or ".." || name.Contains('/') || name.Contains('\\'))
+        {
+            SetError("Invalid folder name.");
+            return;
+        }
+        currentFolder += name + "/";
+        await LoadFiles();
+    }
+
+    private async Task GoToParent()
+    {
+        var parts = currentFolder.TrimEnd('/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+        currentFolder = parts.Length <= 1 ? string.Empty : string.Join('/', parts[..^1]) + "/";
+        await LoadFiles();
+    }
+
+    private async Task GoToRoot()
+    {
+        currentFolder = string.Empty;
+        await LoadFiles();
+    }
+
+    private static bool IsWordFile(string title) =>
+        title.EndsWith(".docx", StringComparison.OrdinalIgnoreCase) ||
+        title.EndsWith(".doc", StringComparison.OrdinalIgnoreCase);
+
+    private static string ContentTypeFor(string title) =>
+        title.EndsWith(".docx", StringComparison.OrdinalIgnoreCase)
+            ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            : "application/msword";
+
+    private static string FormatSize(ulong size) => size < 1024 * 1024
+        ? $"{Math.Max(1, size / 1024)} KB"
+        : $"{size / (1024d * 1024d):0.0} MB";
+
+    private void SetError(string value)
+    {
+        message = value;
+        isError = true;
+    }
+
+    private void SetSuccess(string value)
+    {
+        message = value;
+        isError = false;
+    }
+
+    private void ClearMessage()
+    {
+        message = string.Empty;
+        isError = false;
+    }
+
+    public void Dispose()
+    {
+        if (storage is IDisposable disposable)
+        {
+            disposable.Dispose();
+        }
+    }
+
+    private sealed record DocumentEntry(string Key, string Name, ulong Size);
+}
