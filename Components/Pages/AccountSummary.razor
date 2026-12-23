@@ -156,7 +156,10 @@
                              @onkeydown="e => OnBillAmountMetricKeyDown(e, BillingSection.Op, BillingAmountType.OldDueCollected)">
                             <span>Old Due Collected</span><strong>@Money(HospitalOldDueCollected)</strong>
                         </div>
-                        <div class="account-summary-op-total-amount">
+                        <div class="pharmacy-summary-detail-trigger account-summary-op-total-amount" role="button" tabindex="0"
+                             aria-label="View OP total amount details"
+                             @onclick="() => OpenBillAmountDetailsAsync(BillingSection.Op, BillingAmountType.Total)"
+                             @onkeydown="e => OnBillAmountMetricKeyDown(e, BillingSection.Op, BillingAmountType.Total)">
                             <span>Total Amount</span><strong>@Money(HospitalTotalAmount)</strong>
                         </div>
                         <div class="pharmacy-summary-detail-trigger account-summary-op-collected-metric" role="button" tabindex="0"
@@ -246,7 +249,10 @@
                              @onkeydown="e => OnBillAmountMetricKeyDown(e, BillingSection.Ip, BillingAmountType.OldDueCollected)">
                             <span>Old Due Collected</span><strong>@Money(HospitalIpOldDueCollected)</strong>
                         </div>
-                        <div class="account-summary-ip-total-metric">
+                        <div class="pharmacy-summary-detail-trigger account-summary-ip-total-metric" role="button" tabindex="0"
+                             aria-label="View IP total amount details"
+                             @onclick="() => OpenBillAmountDetailsAsync(BillingSection.Ip, BillingAmountType.Total)"
+                             @onkeydown="e => OnBillAmountMetricKeyDown(e, BillingSection.Ip, BillingAmountType.Total)">
                             <span>Total Amount</span><strong>@Money(HospitalIpTotalAmount)</strong>
                         </div>
                         <div class="pharmacy-summary-detail-trigger account-summary-ip-collected-metric" role="button" tabindex="0"
@@ -522,6 +528,7 @@
         Gross,
         Discount,
         Net,
+        Total,
         Collected,
         OldDueCollected,
         Balance,
@@ -1653,6 +1660,7 @@
             BillingAmountType.Gross => "Gross Amount",
             BillingAmountType.Discount => "Discount",
             BillingAmountType.Net => "Net Bill Amount",
+            BillingAmountType.Total => "Total Amount",
             BillingAmountType.Collected => "Collected Amount",
             BillingAmountType.OldDueCollected => "Old Due Collected",
             BillingAmountType.Balance => "Balance",
@@ -1677,7 +1685,10 @@
                 return;
             }
 
-            var oldDueRows = amountType is BillingAmountType.OldDueCollected or BillingAmountType.Collected
+            var includeOldDue = amountType is BillingAmountType.OldDueCollected
+                or BillingAmountType.Total
+                or BillingAmountType.Collected;
+            var oldDueRows = includeOldDue
                 ? await LoadOldDueDetailsAsync(section)
                 : new List<PharmacySummaryDetailRow>();
 
@@ -1687,25 +1698,31 @@
                 return;
             }
 
-            var result = await HmsBillingService.ListBillsAsync(new HmsBillFilterRequest
-            {
-                bhcode = selectedBhCode > 0 ? selectedBhCode : null,
-                cntcode = selectedCntCode > 0 ? selectedCntCode : null,
-                fromdate = fromDate,
-                todate = toDate,
-                page = 1,
-                pagesize = 999999
-            }, DefaultTenant);
+            var bills = amountType == BillingAmountType.Balance
+                ? (await HmsBillingService.ListBillsAsync(new HmsBillFilterRequest
+                {
+                    bhcode = selectedBhCode > 0 ? selectedBhCode : null,
+                    cntcode = selectedCntCode > 0 ? selectedCntCode : null,
+                    fromdate = fromDate,
+                    todate = toDate,
+                    page = 1,
+                    pagesize = 999999
+                }, DefaultTenant))?.data
+                    .Where(bill => IsBillInEncounterSection(bill, section))
+                    .ToList()
+                : await LoadOpIpBillsForDetailsAsync(section);
 
-            if (result == null)
+            if (bills == null)
             {
                 throw new InvalidOperationException("Bills could not be loaded from the Bills List endpoint.");
             }
 
-            var showZeroAmountBills = amountType is BillingAmountType.Net or BillingAmountType.Collected;
+            var showZeroAmountBills = amountType is BillingAmountType.Net
+                or BillingAmountType.Total
+                or BillingAmountType.Collected;
 
-            var billRows = result.data
-                .Where(bill => IsBillInEncounterSection(bill, section))
+            var billRows = bills
+                .Where(bill => !bill.is_cancelled && !bill.iscancelled)
                 .Select(bill => new
                 {
                     Bill = bill,
@@ -1714,6 +1731,7 @@
                         BillingAmountType.Gross => bill.gross_amount ?? 0,
                         BillingAmountType.Discount => bill.discount_amount ?? 0,
                         BillingAmountType.Net => bill.net_amount ?? 0,
+                        BillingAmountType.Total => bill.net_amount ?? 0,
                         BillingAmountType.Collected => bill.paid_amount ?? 0,
                         BillingAmountType.Balance => bill.balance_amount ?? 0,
                         _ => 0
@@ -1735,7 +1753,7 @@
                 .OrderByDescending(row => row.Date)
                 .ToList();
 
-            pharmacyDetailsRows = amountType == BillingAmountType.Collected
+            pharmacyDetailsRows = amountType is BillingAmountType.Total or BillingAmountType.Collected
                 ? billRows.Concat(oldDueRows).OrderByDescending(row => row.Date).ToList()
                 : billRows;
 
@@ -1749,6 +1767,79 @@
         {
             isPharmacyDetailsLoading = false;
         }
+    }
+
+    private async Task<List<HmsBillSummary>?> LoadOpIpBillsForDetailsAsync(BillingSection section)
+    {
+        const int pageSize = 1000;
+        var billType = section == BillingSection.Ip ? "IP" : "OP";
+        var allBills = new List<HmsBillSummary>();
+        var page = 1;
+
+        var client = ClientFactory.CreateClient("DoctorApi");
+        client.DefaultRequestHeaders.Remove("tenantcode");
+        client.DefaultRequestHeaders.Remove("tenant_code");
+        client.DefaultRequestHeaders.Remove("tenant-code");
+        if (!string.IsNullOrWhiteSpace(DefaultTenant))
+        {
+            client.DefaultRequestHeaders.TryAddWithoutValidation("tenantcode", DefaultTenant);
+            client.DefaultRequestHeaders.TryAddWithoutValidation("tenant_code", DefaultTenant);
+            client.DefaultRequestHeaders.TryAddWithoutValidation("tenant-code", DefaultTenant);
+        }
+        if (!string.IsNullOrWhiteSpace(AuthToken))
+        {
+            client.DefaultRequestHeaders.Authorization =
+                new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", AuthToken);
+        }
+
+        while (true)
+        {
+            var payload = new
+            {
+                bill_type = billType,
+                fromdate = fromDate.ToString("yyyy-MM-dd"),
+                todate = toDate.ToString("yyyy-MM-dd"),
+                search = "",
+                page,
+                pagesize = pageSize
+            };
+
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            using var response = await client.PostAsJsonAsync("api/Billing/list-op-ip-bills", payload, timeout.Token);
+            if (!response.IsSuccessStatusCode)
+            {
+                return page == 1 ? null : allBills;
+            }
+
+            var rawResponse = await response.Content.ReadAsStringAsync(timeout.Token);
+            var result = Newtonsoft.Json.JsonConvert.DeserializeObject<HmsBillListResponse>(rawResponse);
+            if (result == null)
+            {
+                var fallbackList = Newtonsoft.Json.JsonConvert.DeserializeObject<List<HmsBillSummary>>(rawResponse);
+                if (fallbackList != null)
+                {
+                    allBills.AddRange(fallbackList);
+                }
+                break;
+            }
+
+            if (result.data is { Count: > 0 })
+            {
+                allBills.AddRange(result.data);
+            }
+
+            if (result.data == null || result.data.Count < pageSize || allBills.Count >= result.total)
+            {
+                break;
+            }
+
+            page++;
+        }
+
+        return allBills
+            .Where(bill => selectedBhCode <= 0 || !bill.enteredbhcode.HasValue || bill.enteredbhcode.Value == selectedBhCode)
+            .Where(bill => selectedCntCode <= 0 || !bill.cntcode.HasValue || bill.cntcode.Value == selectedCntCode)
+            .ToList();
     }
 
     private async Task<List<PharmacySummaryDetailRow>> LoadOldDueDetailsAsync(BillingSection section)

@@ -19,6 +19,8 @@
 @inject Booking.Services.RoleMasterService RoleService
 @implements IAsyncDisposable
 
+@if (!Embedded)
+{
 <style>
     html:has(.medical-certificate-page),
     body:has(.medical-certificate-page) {
@@ -50,8 +52,9 @@
 </style>
 
 <PageTitle>Medical Certificate - Medico Portal</PageTitle>
+}
 
-<div class="referral-page medical-certificate-page lc-fadeInUp">
+<div class="referral-page medical-certificate-page @(Embedded ? "embedded-mode" : "") lc-fadeInUp">
     @* --- HEADER CONSOLE --- *@
     <div class="lab-header-card flex-between">
         <div class="display-flex align-center gap-16">
@@ -544,6 +547,12 @@
 }
 
 @code {
+    [Parameter] public bool Embedded { get; set; }
+    [Parameter] public decimal? InitialCustId { get; set; }
+    [Parameter] public Guid? InitialIpId { get; set; }
+    [Parameter] public string? InitialIpNo { get; set; }
+    [Parameter] public string? InitialPatientName { get; set; }
+
     private const long MaxFileBytes = 20 * 1024 * 1024;
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
     private static readonly TimeZoneInfo IstTimeZone = ResolveIstTimeZone();
@@ -772,6 +781,22 @@
             hasEditRight = r.Edit;
             hasDeleteRight = r.Delete;
             hasPrintRight = r.View;
+        }
+    }
+
+    protected override void OnInitialized()
+    {
+        if (Embedded)
+        {
+            if (InitialCustId is > 0 && !string.IsNullOrWhiteSpace(InitialPatientName))
+            {
+                patientNamesById[InitialCustId.Value] = InitialPatientName.Trim();
+            }
+
+            if (InitialIpId is Guid ipGuid && ipGuid != Guid.Empty && !string.IsNullOrWhiteSpace(InitialIpNo))
+            {
+                ipNoById[ipGuid] = InitialIpNo.Trim();
+            }
         }
     }
 
@@ -1899,35 +1924,68 @@
             return;
         }
 
+        var prefillCustId = (Embedded && InitialCustId is > 0)
+            ? InitialCustId.Value
+            : (decimal.TryParse(filterCustIdText, out var c) ? c : 0);
+        var prefillIpGuid = (Embedded && InitialIpId is Guid g && g != Guid.Empty)
+            ? g
+            : (Guid?)null;
+
         current = new MedicalCertificateSaveForm
         {
             medicalcertificateid = 0,
-            custid = decimal.TryParse(filterCustIdText, out var c) ? c : 0,
+            custid = prefillCustId,
+            ip_id = prefillIpGuid,
             medicalcategoryid = 0,
             medicaltemplateid = 0,
             usercode = CurrentUserCode
         };
         existingCertificatePath = null;
         formOpIdText = filterOpIdText;
-        formIpIdText = filterIpIdText;
+        formIpIdText = prefillIpGuid.HasValue ? prefillIpGuid.Value.ToString() : filterIpIdText;
         formOpNoText = "";
-        formIpNoText = "";
+        formIpNoText = prefillIpGuid.HasValue ? (InitialIpNo ?? "") : "";
         patientOpOptions.Clear();
         patientIpOptions.Clear();
         selectedFileBytes = null;
         selectedFileName = null;
         selectedFileContentType = null;
-        patientSearchInput = "";
+        patientSearchInput = prefillCustId > 0
+            ? (!string.IsNullOrWhiteSpace(InitialPatientName)
+                ? InitialPatientName.Trim()
+                : (patientNamesById.TryGetValue(prefillCustId, out var cachedName) ? cachedName : ""))
+            : "";
         showPatientDropdown = false;
         showOpDropdown = false;
         showIpDropdown = false;
         activePatientIndex = -1;
         activeOpIndex = -1;
         activeIpIndex = -1;
-        shouldFocusPatientInput = true;
+        shouldFocusPatientInput = prefillCustId <= 0;
         isEditMode = false;
         showForm = true;
         isSubmitted = false;
+
+        if (prefillCustId > 0)
+        {
+            _ = LoadEmbeddedPatientVisitOptionsAsync(prefillCustId);
+        }
+    }
+
+    private async Task LoadEmbeddedPatientVisitOptionsAsync(decimal custId)
+    {
+        try
+        {
+            var opTask = LookupOpsForCustomerAsync(custId);
+            var ipTask = LookupActiveIpsForCustomerAsync(custId);
+            await Task.WhenAll(opTask, ipTask);
+            if (current.custid != custId) return;
+
+            patientOpOptions = await opTask;
+            patientIpOptions = await ipTask;
+            await InvokeAsync(StateHasChanged);
+        }
+        catch { }
     }
 
     private async Task EditCertificateAsync(MedicalCertificateResponse row)
@@ -2141,7 +2199,7 @@
             {
                 await LoadCertificatesAsync();
                 ToastService.ShowSuccess(isEditMode ? "Medical Certificate updated successfully!" : "Medical Certificate saved successfully!");
-                if (isEditMode || closeOnInsert)
+                if (isEditMode || closeOnInsert || Embedded)
                 {
                     showForm = false;
                 }
