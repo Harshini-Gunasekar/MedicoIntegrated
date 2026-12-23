@@ -204,6 +204,12 @@ builder.Services.AddScoped<MedicoAi.Services.UserSessionState>();
 builder.Services.AddScoped<MedicoAi.Services.MedicoApiService>();
 builder.Services.AddScoped<MedicoAi.Services.VitalsSignalRService>();
 builder.Services.AddScoped<MedicoAi.Services.OllamaAiService>();
+builder.Services.AddHttpClient("OpenRouter", client =>
+{
+    client.BaseAddress = new Uri("https://openrouter.ai/api/v1/");
+    client.Timeout = TimeSpan.FromSeconds(30);
+});
+builder.Services.AddScoped<Booking.Services.OpenRouterAiService>();
 builder.Services.AddSingleton<Booking.Services.NetworkInfoService>();
 builder.Services.AddScoped<LabCare.Services.TestService>(sp =>
 {
@@ -280,6 +286,24 @@ app.MapPost("/office/callback/{id:guid}", (
     HttpRequest request,
     Booking.Services.OfficeBridge bridge,
     CancellationToken cancellationToken) => bridge.HandleCallbackAsync(id, request, cancellationToken));
+app.MapPost("/api/voice/parse", async (HttpRequest request, Booking.Services.OpenRouterAiService openRouter) =>
+{
+    if (!openRouter.IsConfigured) return Results.Ok(new { ok = false, json = (string?)null });
+    var form = await request.ReadFormAsync();
+    var transcript = form["transcript"].ToString();
+    string? audioBase64 = null;
+    var file = form.Files.GetFile("audio");
+    if (file != null && file.Length > 0 && file.Length <= 15 * 1024 * 1024)
+    {
+        using var ms = new MemoryStream();
+        await file.CopyToAsync(ms);
+        audioBase64 = Convert.ToBase64String(ms.ToArray());
+    }
+
+    var prompt = Booking.Components.Pages.Consultation.ConsultationSpeechParser.BuildMedicalPrompt(transcript, !string.IsNullOrWhiteSpace(audioBase64));
+    var json = await openRouter.GenerateMedicalJsonAsync(prompt, audioBase64, "webm");
+    return Results.Ok(new { ok = !string.IsNullOrWhiteSpace(json), json });
+}).DisableAntiforgery();
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();
 

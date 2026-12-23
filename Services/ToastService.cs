@@ -84,7 +84,7 @@ namespace Booking.Services
             {
                 try
                 {
-                    await Task.Delay(5000);
+                    await Task.Delay(4500);
                     RemoveToast(toast);
                 }
                 catch { }

@@ -17,13 +17,17 @@
 @inject Booking.Services.LabSettingService LabSettingService
 @inject Booking.Services.RoleMasterService RoleService
 @inject LabCare.Services.UserService UserService
+@inject IConfiguration Configuration
 @implements IDisposable
 
 <div class="app-container">
-    <NavMenu @ref="_navMenuRef" @bind-IsSidebarVisible="isSidebarVisible" />
+    @if (!IsStandaloneConsultation())
+    {
+        <NavMenu @ref="_navMenuRef" @bind-IsSidebarVisible="isSidebarVisible" />
+    }
 
-    <div class="app-main-wrapper">
-        @if (TenantState.IsAuthenticated && !IsAnonymousPath(NavigationManager.ToBaseRelativePath(NavigationManager.Uri)))
+    <div class="app-main-wrapper" style="@(IsStandaloneConsultation() ? "margin-left: 0; width: 100%; max-width: 100%;" : "")">
+        @if (!IsStandaloneConsultation() && TenantState.IsAuthenticated && !IsAnonymousPath(NavigationManager.ToBaseRelativePath(NavigationManager.Uri)))
         {
             <div class="chrome-tab-header">
                 <button class="mobile-nav-toggle" @onclick="ToggleSidebar" title="Toggle Sidebar Menu">
@@ -1052,6 +1056,10 @@
                 return HasRight("Doctor Portal", "Time Master");
             case "dosage-master":
                 return HasRight("Doctor Portal", "Dosage Master");
+            case "medico-dashboard":
+                return TenantState.IsAuthenticated || IsConsultationAutoLoginEnabled();
+            case "consultation":
+                return IsAdmin() || HasRight("Doctor Portal", "Doctor Patient List") || IsConsultationAutoLoginEnabled();
             case "booking/doctor":
                 return HasRight("Doctor Portal", "Doctor Patient List");
             case "doctor-status":
@@ -2268,6 +2276,11 @@
             }
             else
             {
+                if (IsConsultationAutoLoginTarget() && await TryConsultationAutoLoginAsync())
+                {
+                    return;
+                }
+
                 bool localHasData = false;
                 try
                 {
@@ -2304,6 +2317,210 @@
                 _navMenuRef?.RefreshMenu();
                 StateHasChanged();
             }
+        }
+    }
+
+    // ── Standalone Consultation & Testing Auto-Login helpers ─────────────────
+    private bool IsConsultationAutoLoginEnabled()
+        => Configuration.GetValue<bool>("ConsultationAutoLogin:Enabled");
+
+    private bool IsStandaloneConsultation()
+    {
+        var path = NormalizePath(NavigationManager.ToBaseRelativePath(NavigationManager.Uri));
+        if (path == "medico-dashboard") return true;
+        return path == "consultation" && Configuration.GetValue<bool>("ConsultationAutoLogin:StandaloneMode");
+    }
+
+    private bool IsConsultationAutoLoginTarget()
+    {
+        var path = NormalizePath(NavigationManager.ToBaseRelativePath(NavigationManager.Uri));
+        return (path == "consultation" || path == "medico-dashboard") && IsConsultationAutoLoginEnabled();
+    }
+
+    private async Task<bool> TryConsultationAutoLoginAsync()
+    {
+        var input = Configuration["ConsultationAutoLogin:Input"];
+        var password = Configuration["ConsultationAutoLogin:Password"];
+        if (string.IsNullOrWhiteSpace(input) || string.IsNullOrWhiteSpace(password))
+            return false;
+
+        try
+        {
+            var response = await UserService.LoginAsync(new LIMS_Backend.Model.LoginDto
+            {
+                input = input.Trim(),
+                password = password
+            });
+            if (!response.IsSuccessStatusCode)
+            {
+                Console.WriteLine($"[ConsultationAutoLogin] Login failed with status {response.StatusCode}");
+                return false;
+            }
+
+            var responseContent = await response.Content.ReadAsStringAsync();
+            var json = Newtonsoft.Json.Linq.JObject.Parse(responseContent);
+            string safeToken = json["token"]?.ToString() ?? json["Token"]?.ToString() ?? "";
+            var userDetailsJson = json["userdetails"] ?? json["UserDetails"] ?? json["user"] ?? json["User"];
+
+            string inputDisplayName = input.Contains("@") ? input.Split('@')[0] : input;
+            string? rawName = userDetailsJson?["name"]?.ToString()
+                ?? userDetailsJson?["Name"]?.ToString()
+                ?? userDetailsJson?["username"]?.ToString()
+                ?? userDetailsJson?["full_name"]?.ToString();
+            string name = !string.IsNullOrWhiteSpace(rawName) ? rawName.Trim() : inputDisplayName;
+
+            string? tenantCode = userDetailsJson?["tenant_code"]?.ToString()
+                ?? userDetailsJson?["tenantCode"]?.ToString()
+                ?? userDetailsJson?["tenant_id"]?.ToString()
+                ?? json["tenant_code"]?.ToString()
+                ?? json["tenant_id"]?.ToString();
+            if (string.IsNullOrWhiteSpace(tenantCode)) tenantCode = "LAB01";
+
+            int resolvedUserCode = userDetailsJson?["usercode"]?.ToObject<int?>()
+                ?? userDetailsJson?["user_code"]?.ToObject<int?>() ?? 0;
+            int? counterCodeVal = userDetailsJson?["cntcode"]?.ToObject<int?>()
+                ?? userDetailsJson?["cnt_code"]?.ToObject<int?>();
+
+            var userBranches = new List<SharedComponents.Rcl.Models.BranchModel>();
+            try
+            {
+                var branchClient = ClientFactory.CreateClient("LabCareUrl");
+                branchClient.DefaultRequestHeaders.Remove("tenant_code");
+                branchClient.DefaultRequestHeaders.Add("tenant_code", tenantCode);
+                if (!string.IsNullOrEmpty(safeToken))
+                {
+                    branchClient.DefaultRequestHeaders.Authorization =
+                        new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", safeToken);
+                }
+                var bRes = await branchClient.GetAsync("api/Branch/get");
+                if (bRes.IsSuccessStatusCode)
+                {
+                    var bJson = await bRes.Content.ReadAsStringAsync();
+                    var dbBranches = JsonConvert.DeserializeObject<List<Booking.Models.BranchModel>>(bJson) ?? new();
+                    userBranches = dbBranches
+                        .Where(b => !b.deleted)
+                        .Select(vb => new SharedComponents.Rcl.Models.BranchModel
+                        {
+                            bh_code = vb.bh_code,
+                            name = !string.IsNullOrWhiteSpace(vb.name) ? vb.name.Trim() : $"Branch {vb.bh_code}"
+                        }).ToList();
+                }
+            }
+            catch { }
+
+            int? defaultBhCode = userBranches.FirstOrDefault()?.bh_code
+                ?? userDetailsJson?["bhcode"]?.ToObject<int?>()
+                ?? userDetailsJson?["bh_code"]?.ToObject<int?>();
+
+            string resolvedTenantName = userBranches.FirstOrDefault()?.name
+                ?? json["tenant_name"]?.ToString()
+                ?? $"{tenantCode} Healthcare Facility";
+
+            bool isAdminUser = IsAdminRole(userDetailsJson?["role"]?.ToString())
+                || IsAdminRoleFromJwt(safeToken)
+                || string.Equals(inputDisplayName, "admin", StringComparison.OrdinalIgnoreCase);
+
+            var resolvedUserRights = new List<SharedComponents.Rcl.Models.User_Rights>();
+            if (json["rights"] is Newtonsoft.Json.Linq.JArray rightsArr)
+            {
+                foreach (var item in rightsArr)
+                {
+                    var modName = item["ModuleName"]?.ToString() ?? item["module_name"]?.ToString() ?? "";
+                    var deptName = item["Department"]?.ToString() ?? item["department"]?.ToString() ?? "";
+                    if (!string.IsNullOrEmpty(modName) || !string.IsNullOrEmpty(deptName))
+                    {
+                        resolvedUserRights.Add(new SharedComponents.Rcl.Models.User_Rights
+                        {
+                            UserModuleID = item["UserModuleID"]?.ToObject<int>() ?? 0,
+                            ModuleName = modName,
+                            Department = deptName,
+                            UserCode = resolvedUserCode,
+                            ToView = item["ToView"]?.ToObject<bool>() == true || item["to_view"]?.ToObject<bool>() == true,
+                            ToAdd = item["ToAdd"]?.ToObject<bool>() == true || item["to_add"]?.ToObject<bool>() == true,
+                            ToEdit = item["ToEdit"]?.ToObject<bool>() == true || item["to_edit"]?.ToObject<bool>() == true,
+                            ToDelete = item["ToDelete"]?.ToObject<bool>() == true || item["to_delete"]?.ToObject<bool>() == true
+                        });
+                    }
+                }
+            }
+
+            string finalRole = isAdminUser ? "Administrator" : "Doctor";
+            if (isAdminUser && resolvedUserCode > 0)
+            {
+                Booking.Helpers.UserPermissionHelper.RegisterAdminUser(resolvedUserCode);
+            }
+
+            var userDetails = new SharedComponents.Rcl.Models.UserDetailsModel
+            {
+                UserName = name,
+                Role = finalRole,
+                TenantCode = tenantCode,
+                TenantName = resolvedTenantName,
+                AuthToken = safeToken,
+                UserCode = resolvedUserCode,
+                BranchCode = defaultBhCode,
+                CounterCode = counterCodeVal,
+                Branches = userBranches
+            };
+
+            TenantState.SetSession(tenantCode, safeToken, resolvedTenantName, resolvedUserCode, defaultBhCode, counterCodeVal, userDetails, resolvedUserRights);
+            _isAdminSession = isAdminUser;
+
+            List<Booking.Models.RolePermissionItem> effectivePerms = isAdminUser
+                ? RoleCatalogDefaults.GetDefaultPermissions()
+                : (resolvedUserCode > 0 ? await RoleService.GetUserEffectivePermissionsAsync(resolvedUserCode, tenantCode) : new());
+            if ((effectivePerms == null || !effectivePerms.Any()) && resolvedUserRights.Any())
+                effectivePerms = RoleMasterService.ConvertUserRightsToPermissions(resolvedUserRights);
+            if (effectivePerms != null && effectivePerms.Any())
+                RoleService.SetUserPermissions(effectivePerms);
+
+            var todayIst = DateTime.UtcNow.ToIndianTime().ToString("yyyy-MM-dd");
+            try
+            {
+                await _sessionStorage.SetAsync("authToken", safeToken);
+                await _sessionStorage.SetAsync("tenant_code", tenantCode);
+                await _sessionStorage.SetAsync("tenant_name", resolvedTenantName);
+                await _sessionStorage.SetAsync("user_name", name);
+                await _sessionStorage.SetAsync("login_input", inputDisplayName);
+                await _sessionStorage.SetAsync("user_role", finalRole);
+                await _sessionStorage.SetAsync("user_description", finalRole);
+                await _sessionStorage.SetAsync("user_code", resolvedUserCode);
+                await _sessionStorage.SetAsync("IsTenantAdmin", isAdminUser);
+                await _sessionStorage.SetAsync("UserDetails", userDetails);
+                await _sessionStorage.SetAsync("UserBranches", userBranches);
+                await _sessionStorage.SetAsync("session_date", todayIst);
+                if (defaultBhCode.HasValue && defaultBhCode.Value > 0)
+                {
+                    await _sessionStorage.SetAsync("bhcode", defaultBhCode.Value.ToString());
+                    await _sessionStorage.SetAsync("session_branch_confirmed", true);
+                }
+                var crossTabSession = new
+                {
+                    authToken = safeToken,
+                    tenant_code = tenantCode,
+                    tenant_name = resolvedTenantName,
+                    user_name = name,
+                    login_input = inputDisplayName,
+                    user_role = finalRole,
+                    user_description = finalRole,
+                    user_code = resolvedUserCode,
+                    bhcode = defaultBhCode,
+                    cntcode = counterCodeVal,
+                    isAdmin = isAdminUser,
+                    session_branch_confirmed = (defaultBhCode.HasValue && defaultBhCode.Value > 0),
+                    session_date = todayIst
+                };
+                await JS.InvokeVoidAsync("medicoSessionHelper.saveSession", JsonConvert.SerializeObject(crossTabSession));
+            }
+            catch { }
+
+            Console.WriteLine($"[ConsultationAutoLogin] Auto-authenticated {name} (tenant={tenantCode}, bhcode={defaultBhCode})");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[ConsultationAutoLogin] Error: {ex.Message}");
+            return false;
         }
     }
 

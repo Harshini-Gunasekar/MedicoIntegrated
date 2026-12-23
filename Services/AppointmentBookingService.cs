@@ -21,6 +21,22 @@ namespace Booking.Services
             _tenantState = tenantState;
         }
 
+        private void EnsureTenantAuthHeaders()
+        {
+            if (_tenantState == null) return;
+            if (!string.IsNullOrWhiteSpace(_tenantState.TenantCode))
+            {
+                _http.DefaultRequestHeaders.Remove("tenantcode");
+                _http.DefaultRequestHeaders.Remove("tenant_code");
+                _http.DefaultRequestHeaders.Add("tenantcode", _tenantState.TenantCode);
+                _http.DefaultRequestHeaders.Add("tenant_code", _tenantState.TenantCode);
+            }
+            if (!string.IsNullOrWhiteSpace(_tenantState.AuthToken))
+            {
+                _http.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", _tenantState.AuthToken);
+            }
+        }
+
         private int GetEffectiveUserCode(int? usercode)
         {
             if (usercode.HasValue && usercode.Value > 0) return usercode.Value;
@@ -664,6 +680,7 @@ namespace Booking.Services
                 Console.WriteLine(jsonPayload);
                 Console.WriteLine("---------------------------");
 
+                EnsureTenantAuthHeaders();
                 var response = await _http.PostAsJsonAsync("api/OpRegistration/save-vitals", request);
                 return response.IsSuccessStatusCode;
             }
@@ -678,6 +695,7 @@ namespace Booking.Services
         {
             try
             {
+                EnsureTenantAuthHeaders();
                 var queryParams = new List<string>();
                 if (opId.HasValue && opId.Value != Guid.Empty)
                 {
@@ -708,6 +726,7 @@ namespace Booking.Services
                 Console.WriteLine(jsonPayload);
                 Console.WriteLine("-----------------------------");
 
+                EnsureTenantAuthHeaders();
                 var response = await _http.PostAsJsonAsync("api/OpRegistration/update-vitals", request);
                 return response.IsSuccessStatusCode;
             }

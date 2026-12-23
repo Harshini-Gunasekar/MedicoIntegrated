@@ -19,6 +19,43 @@ namespace MedicoAi.Services
             _logger = logger;
         }
 
+        public async Task<string?> GenerateRawAsync(string prompt)
+        {
+            if (string.IsNullOrWhiteSpace(prompt)) return null;
+
+            var geminiResponse = await CallGeminiApiAsync(prompt);
+            if (!string.IsNullOrWhiteSpace(geminiResponse))
+            {
+                return geminiResponse.Trim();
+            }
+
+            try
+            {
+                var generateUrl = $"{_session.AiApiBaseUrl.TrimEnd('/')}/api/generate";
+                var requestBody = new AiGenerateRequest
+                {
+                    Model = _session.AiModel,
+                    Prompt = prompt,
+                    Stream = false
+                };
+                var jsonContent = new StringContent(JsonSerializer.Serialize(requestBody), Encoding.UTF8, "application/json");
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+                var res = await _http.PostAsync(generateUrl, jsonContent, cts.Token);
+                if (res.IsSuccessStatusCode)
+                {
+                    var responseJson = await res.Content.ReadAsStringAsync();
+                    var aiRes = JsonSerializer.Deserialize<AiGenerateResponse>(responseJson, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                    if (!string.IsNullOrWhiteSpace(aiRes?.Response))
+                    {
+                        return aiRes.Response.Trim();
+                    }
+                }
+            }
+            catch { }
+
+            return null;
+        }
+
         public async Task<string> AskAiAsync(string prompt, string? doctorName = null)
         {
             if (string.IsNullOrWhiteSpace(prompt))

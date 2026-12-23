@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Net.Http;
 using System.Net.Http.Json;
@@ -15,6 +16,10 @@ namespace Booking.Services
         private readonly HttpClient _http;
         private readonly IHttpClientFactory? _clientFactory;
         private readonly TenantSessionState? _session;
+
+        private static readonly TimeSpan PharmacyCacheTtl = TimeSpan.FromMinutes(5);
+        private static readonly ConcurrentDictionary<string, (DateTime ExpiresAt, List<item_master> Data)> _itemsCache = new(StringComparer.OrdinalIgnoreCase);
+        private static readonly ConcurrentDictionary<string, (DateTime ExpiresAt, List<stock_master> Data)> _stocksCache = new(StringComparer.OrdinalIgnoreCase);
 
         public CaseSheetService(HttpClient http, IHttpClientFactory? clientFactory = null, TenantSessionState? session = null)
         {
@@ -65,14 +70,20 @@ namespace Booking.Services
                 Console.WriteLine(jsonPayload);
                 Console.WriteLine("-------------------------------");
 
-                var response = await _http.PostAsJsonAsync("api/CaseSheet/save", request);
+                var client = GetClient();
+                var response = await client.PostAsJsonAsync("api/CaseSheet/save", request);
                 var rawResponse = await response.Content.ReadAsStringAsync();
 
                 Console.WriteLine("--- SAVE CASE SHEET RESPONSE ---");
-                Console.WriteLine(rawResponse);
+                Console.WriteLine($"Status: {(int)response.StatusCode} | {rawResponse}");
                 Console.WriteLine("--------------------------------");
 
-                return rawResponse;
+                if (!response.IsSuccessStatusCode)
+                {
+                    return $"Error|HTTP {(int)response.StatusCode}: {rawResponse}";
+                }
+
+                return string.IsNullOrWhiteSpace(rawResponse) ? "OK" : rawResponse;
             }
             catch (Exception ex)
             {
@@ -95,11 +106,12 @@ namespace Booking.Services
                 Console.WriteLine(jsonPayload);
                 Console.WriteLine("------------------------------------");
 
-                var response = await _http.PostAsJsonAsync("api/CaseSheet/finalize", request);
+                var client = GetClient();
+                var response = await client.PostAsJsonAsync("api/CaseSheet/finalize", request);
                 var rawResponse = await response.Content.ReadAsStringAsync();
 
                 Console.WriteLine("--- FINALIZE CASE SHEET RESPONSE ---");
-                Console.WriteLine(rawResponse);
+                Console.WriteLine($"Status: {(int)response.StatusCode} | {rawResponse}");
                 Console.WriteLine("-------------------------------------");
 
                 return response.IsSuccessStatusCode;
@@ -500,18 +512,30 @@ namespace Booking.Services
             int pageSize = 10,
             string? tenantCode = null)
         {
-            var client = GetClient(tenantCode);
-            var url = $"api/CaseSheet/prescription/history?custid={Uri.EscapeDataString(custId.ToString(System.Globalization.CultureInfo.InvariantCulture))}&pageNo={Math.Max(pageNo, 1)}&pageSize={Math.Max(pageSize, 1)}";
-            using var response = await client.GetAsync(url);
-            if (response.StatusCode == System.Net.HttpStatusCode.NoContent)
+            try
             {
+                var client = GetClient(tenantCode);
+                var url = $"api/CaseSheet/prescription/history?custid={Uri.EscapeDataString(custId.ToString(System.Globalization.CultureInfo.InvariantCulture))}&pageNo={Math.Max(pageNo, 1)}&pageSize={Math.Max(pageSize, 1)}";
+                using var response = await client.GetAsync(url);
+                if (response.StatusCode == System.Net.HttpStatusCode.NoContent || !response.IsSuccessStatusCode)
+                {
+                    if (!response.IsSuccessStatusCode && response.StatusCode != System.Net.HttpStatusCode.NoContent)
+                    {
+                        var errBody = await response.Content.ReadAsStringAsync();
+                        Console.WriteLine($"[GetPrescriptionHistoryAsync] HTTP {(int)response.StatusCode}: {errBody}");
+                    }
+                    return new List<PrescriptionVisitHistoryViewModel>();
+                }
+
+                var json = await response.Content.ReadAsStringAsync();
+                return DeserializeApiResponse<List<PrescriptionVisitHistoryViewModel>>(json, "data", "history", "visits")
+                    ?? new List<PrescriptionVisitHistoryViewModel>();
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[GetPrescriptionHistoryAsync] Error: {ex.Message}");
                 return new List<PrescriptionVisitHistoryViewModel>();
             }
-            response.EnsureSuccessStatusCode();
-
-            var json = await response.Content.ReadAsStringAsync();
-            return DeserializeApiResponse<List<PrescriptionVisitHistoryViewModel>>(json, "data", "history", "visits")
-                ?? new List<PrescriptionVisitHistoryViewModel>();
         }
 
         private static T? DeserializeApiResponse<T>(string json, params string[] payloadProperties)
@@ -551,6 +575,11 @@ namespace Booking.Services
             try
             {
                 var effectiveTenant = !string.IsNullOrWhiteSpace(tenantCode) ? tenantCode : _session?.TenantCode;
+                var cacheKey = effectiveTenant ?? "__default__";
+                if (_itemsCache.TryGetValue(cacheKey, out var cached) && cached.ExpiresAt > DateTime.UtcNow && cached.Data.Count > 0)
+                {
+                    return cached.Data;
+                }
                 List<HttpClient> clientsToTry = new();
                 if (_clientFactory != null)
                 {
@@ -645,16 +674,22 @@ namespace Booking.Services
                     items = System.Text.Json.JsonSerializer.Deserialize<List<item_master>>(rawJson, options) ?? new();
                 }
 
+                List<item_master> finalItems;
                 if (!string.IsNullOrWhiteSpace(effectiveTenant))
                 {
                     var tenantFiltered = items.Where(x => !x.deleted && (string.IsNullOrWhiteSpace(x.tenantcode) || x.tenantcode.Equals(effectiveTenant, StringComparison.OrdinalIgnoreCase))).ToList();
-                    if (tenantFiltered.Count > 0)
-                    {
-                        return tenantFiltered;
-                    }
+                    finalItems = tenantFiltered.Count > 0 ? tenantFiltered : items.Where(x => !x.deleted).ToList();
+                }
+                else
+                {
+                    finalItems = items.Where(x => !x.deleted).ToList();
                 }
 
-                return items.Where(x => !x.deleted).ToList();
+                if (finalItems.Count > 0)
+                {
+                    _itemsCache[effectiveTenant ?? "__default__"] = (DateTime.UtcNow.Add(PharmacyCacheTtl), finalItems);
+                }
+                return finalItems;
             }
             catch (Exception ex)
             {
@@ -1042,6 +1077,11 @@ namespace Booking.Services
             try
             {
                 var effectiveTenant = !string.IsNullOrWhiteSpace(tenantCode) ? tenantCode : _session?.TenantCode;
+                var cacheKey = effectiveTenant ?? "__default__";
+                if (_stocksCache.TryGetValue(cacheKey, out var cachedStocks) && cachedStocks.ExpiresAt > DateTime.UtcNow && cachedStocks.Data.Count > 0)
+                {
+                    return cachedStocks.Data;
+                }
                 var client = GetClient(effectiveTenant);
                 
                 string[] endpoints = new[] { "api/ItemMaster/getallstocks", "ItemMaster/getallstocks", "Stock/getallstocks" };
@@ -1102,16 +1142,22 @@ namespace Booking.Services
                     stocks = System.Text.Json.JsonSerializer.Deserialize<List<stock_master>>(rawJson, options) ?? new();
                 }
 
+                List<stock_master> finalStocks;
                 if (!string.IsNullOrWhiteSpace(effectiveTenant))
                 {
                     var tenantFiltered = stocks.Where(x => !x.deleted && (string.IsNullOrWhiteSpace(x.tenantcode) || x.tenantcode.Equals(effectiveTenant, StringComparison.OrdinalIgnoreCase))).ToList();
-                    if (tenantFiltered.Count > 0)
-                    {
-                        return tenantFiltered;
-                    }
+                    finalStocks = tenantFiltered.Count > 0 ? tenantFiltered : stocks.Where(x => !x.deleted).ToList();
+                }
+                else
+                {
+                    finalStocks = stocks.Where(x => !x.deleted).ToList();
                 }
 
-                return stocks.Where(x => !x.deleted).ToList();
+                if (finalStocks.Count > 0)
+                {
+                    _stocksCache[effectiveTenant ?? "__default__"] = (DateTime.UtcNow.Add(PharmacyCacheTtl), finalStocks);
+                }
+                return finalStocks;
             }
             catch (Exception ex)
             {

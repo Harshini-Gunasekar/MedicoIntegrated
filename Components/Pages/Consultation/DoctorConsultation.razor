@@ -1,0 +1,2154 @@
+@page "/consultation"
+@using Booking.Models
+@using Booking.Services
+@using medico_backend.Model
+@using SharedComponents.Rcl.Models
+@using SharedComponents.Rcl.Services
+@using Newtonsoft.Json
+@inject AppointmentBookingService BookingService
+@inject IpRegistrationService IpService
+@inject CaseSheetService CaseSheetService
+@inject DoctorService DoctorService
+@inject DoctorSpecialtyMasterService SpecialtyService
+@inject LabSettingService LabSettingService
+@inject LabCare.Services.UserService UserService
+@inject TenantSessionState TenantState
+@inject Microsoft.AspNetCore.Components.Server.ProtectedBrowserStorage.ProtectedLocalStorage _sessionStorage
+@inject IHttpClientFactory ClientFactory
+@inject ToastService ToastService
+@inject NavigationManager Navigation
+@inject IJSRuntime JSRuntime
+@inject OllamaAiService OllamaAiService
+@inject OpenRouterAiService OpenRouterAiService
+@implements IDisposable
+
+<PageTitle>Consultation Workspace</PageTitle>
+
+<div class="consult-workspace">
+    <!-- Top Search, Notifications & Date Bar -->
+    <header class="consult-topbar">
+        <div class="consult-topbar-left">
+            <button type="button" class="consult-search-icon-btn" title="Search Patient (Press /)" @onclick="OpenPatientSearch">
+                <i class="bi bi-search"></i>
+                <span>Search for patient...</span>
+                <kbd class="consult-search-kbd">/</kbd>
+            </button>
+        </div>
+
+        <div class="consult-topbar-right">
+            <div class="consult-notif-wrap">
+                <button type="button" class="consult-bell-btn" title="Doctor Activity Notifications" @onclick="ToggleNotificationsPopover">
+                    <i class="bi bi-bell-fill"></i>
+                    @if (UnreadNotificationCount > 0)
+                    {
+                        <span class="consult-bell-badge">@UnreadNotificationCount</span>
+                    }
+                </button>
+
+                @if (showNotificationsPopover)
+                {
+                    <div class="consult-notif-popover" @onclick:stopPropagation>
+                        <div class="consult-notif-header">
+                            <span><i class="bi bi-activity" style="color: #2563eb;"></i> Doctor Activity</span>
+                            @if (UnreadNotificationCount > 0)
+                            {
+                                <button type="button" class="card-action-link" style="font-size: 0.72rem;" @onclick="MarkAllNotificationsRead">Mark all read</button>
+                            }
+                        </div>
+                        <div class="consult-notif-list">
+                            @if (!doctorNotifications.Any())
+                            {
+                                <div style="padding: 16px; text-align: center; color: #64748b; font-size: 0.76rem;">No recent doctor activity.</div>
+                            }
+                            else
+                            {
+                                @foreach (var n in doctorNotifications.Take(12))
+                                {
+                                    <div class="consult-notif-item @(n.IsRead ? "" : "unread")" @onclick="() => HandleNotificationClickAsync(n)">
+                                        <i class="bi @n.Icon" style="color: @n.Color; font-size: 0.95rem; margin-top: 2px;"></i>
+                                        <div style="flex: 1; min-width: 0;">
+                                            <div style="font-weight: 700; color: #0f172a;">@n.Title</div>
+                                            <div style="color: #475569;">@n.Message</div>
+                                            <div style="color: #94a3b8; font-size: 0.68rem; margin-top: 2px;">@n.TimeText</div>
+                                        </div>
+                                    </div>
+                                }
+                            }
+                        </div>
+                    </div>
+                }
+            </div>
+
+            <div class="consult-date-pill">
+                <i class="bi bi-calendar3" style="color: #2563eb;"></i>
+                <span>@DateTime.Now.ToString("ddd, dd MMM yyyy")</span>
+            </div>
+        </div>
+    </header>
+
+    <!-- Patient Hero Banner (Exact Replica) -->
+    <section class="consult-patient-hero">
+        <div class="consult-hero-left">
+            <div class="consult-big-dp-wrap" @onclick="OpenPatientSearch" style="cursor: pointer;" title="Click to switch patient">
+                <ConsultationCartoons Kind="PATIENT_DP" Gender="@activePatient?.Gender" PhotoUrl="@activePatient?.PhotoUrl" />
+                <span class="consult-patient-status-dot"></span>
+            </div>
+
+            <div>
+                <div style="display: flex; align-items: center; gap: 8px;">
+                    <span class="consult-patient-name">@(activePatient?.PatientName ?? "Select a Patient")</span>
+                    <button type="button" class="card-action-link" title="Switch Patient" @onclick="OpenPatientSearch">
+                        <i class="bi bi-pencil-fill"></i>
+                    </button>
+                </div>
+                <div class="consult-uhid-text">
+                    <span>UHID : @(activePatient?.PatientId ?? "-")</span>
+                    @if (activePatient != null)
+                    {
+                        <button type="button" class="card-action-link" title="Copy UHID" @onclick="CopyUhidAsync">
+                            <i class="bi bi-files"></i>
+                        </button>
+                    }
+                </div>
+
+                <div class="consult-hero-meta-row">
+                    <div class="hero-meta-item">
+                        <i class="bi bi-person-vcard" style="color: #64748b; font-size: 1rem;"></i>
+                        <div>
+                            <span style="font-size: 0.66rem;">Age / Gender</span>
+                            <strong>@(activePatient != null ? $"{activePatient.Age} / {activePatient.Gender}" : "-")</strong>
+                        </div>
+                    </div>
+                    <div class="hero-meta-item">
+                        <i class="bi bi-calendar-event" style="color: #64748b; font-size: 1rem;"></i>
+                        <div>
+                            <span style="font-size: 0.66rem;">Visit Date</span>
+                            <strong>@(activePatient?.VisitDate.ToString("dd/MM/yyyy") ?? "-")</strong>
+                        </div>
+                    </div>
+                    <div class="hero-meta-item">
+                        <i class="bi bi-telephone-fill" style="color: #64748b; font-size: 0.95rem;"></i>
+                        <div>
+                            <span style="font-size: 0.66rem;">Contact</span>
+                            <strong>@(activePatient?.MaskedMobile ?? "-")</strong>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- 4 Inline Vital Badges -->
+        <div class="consult-hero-vitals" @onclick="() => showVitalsModal = true" title="Click to Record / Edit Vitals">
+            <div class="hero-vital-item">
+                <div class="hv-icon bp"><i class="bi bi-heart-fill"></i></div>
+                <div>
+                    <div class="hv-label">BP</div>
+                    <div class="hv-val">@FormatBp(false)</div>
+                </div>
+            </div>
+            <div class="hero-vital-item">
+                <div class="hv-icon temp"><i class="bi bi-thermometer-half"></i></div>
+                <div>
+                    <div class="hv-label">Temp</div>
+                    <div class="hv-val">@(latestVitals?.temperature_f.HasValue == true ? $"{latestVitals.temperature_f:0.#}°F" : "-")</div>
+                </div>
+            </div>
+            <div class="hero-vital-item">
+                <div class="hv-icon weight"><i class="bi bi-bag-check-fill"></i></div>
+                <div>
+                    <div class="hv-label">Weight</div>
+                    <div class="hv-val">@(latestVitals?.weight_kg.HasValue == true ? $"{latestVitals.weight_kg:0.#} kg" : "-")</div>
+                </div>
+            </div>
+            <div class="hero-vital-item">
+                <div class="hv-icon spo2"><i class="bi bi-droplet-fill"></i></div>
+                <div>
+                    <div class="hv-label">SpO₂</div>
+                    <div class="hv-val">@(latestVitals?.spo2.HasValue == true ? $"{latestVitals.spo2:0.#}%" : "-")</div>
+                </div>
+            </div>
+        </div>
+
+        <button type="button" class="btn-case-history" @onclick="() => showCaseHistoryModal = true">
+            <span>Patient History</span>
+            <i class="bi bi-arrow-right"></i>
+        </button>
+    </section>
+
+    <!-- Main 3-Column Reference Grid -->
+    <section class="consult-ref-grid">
+        <!-- LEFT COLUMN -->
+        <div class="consult-col">
+            <!-- Voice Assistant Card -->
+            <div class="consult-card">
+                <div class="consult-card-header" style="margin-bottom: 6px;">
+                    <div class="consult-card-title">
+                        <i class="bi bi-mic-fill" style="color: #2563eb;"></i>
+                        <span>Voice Assistant</span>
+                    </div>
+                    <span class="voice-ready-pill @(isProcessingSpeech || (activeSpeechTarget == "SMART" && !isSpeechPaused) ? "listening" : (isSpeechPaused ? "paused" : ""))">
+                        <i class="bi @(isSpeechPaused ? "bi-pause-fill" : "bi-circle-fill")" style="font-size: @(isSpeechPaused ? "0.65rem" : "0.45rem");"></i>
+                        @(isProcessingSpeech ? "Processing..." : (activeSpeechTarget == "SMART" ? (isSpeechPaused ? "Paused" : "Listening") : "Ready"))
+                    </span>
+                </div>
+
+                @if (isProcessingSpeech)
+                {
+                    <div class="voice-live-box" style="background: #eff6ff; border-color: #bfdbfe; color: #1e40af; display: flex; align-items: center; gap: 8px; justify-content: center;">
+                        <span class="spinner-border spinner-border-sm" role="status"></span>
+                        <span><strong>Organizing voice notes</strong> into Diagnosis, Vitals, Rx, Labs &amp; Plan...</span>
+                    </div>
+                }
+                else if (activeSpeechTarget == "SMART")
+                {
+                    <div class="voice-live-box" style="@(isSpeechPaused ? "background: #fffbeb; border-color: #fde68a; color: #92400e;" : "")">
+                        <i class="bi @(isSpeechPaused ? "bi-pause-circle-fill" : "bi-soundwave")"></i>
+                        @(string.IsNullOrWhiteSpace(liveTranscript)
+                            ? (isSpeechPaused ? "Recording paused. Click Resume to continue or End to finish." : "Listening... speak symptoms, findings, diagnosis, medicines, tests, or plan.")
+                            : liveTranscript)
+                    </div>
+
+                    <div class="voice-capture-grid">
+                        <div class="voice-capture-tile @(capturedSections.Contains("SYMPTOMS") ? "captured" : "")">
+                            <i class="fa-solid fa-stethoscope" style="color: #2563eb;"></i>Symptoms
+                        </div>
+                        <div class="voice-capture-tile @(capturedSections.Contains("EXAM") ? "captured" : "")">
+                            <i class="fa-solid fa-clipboard-list" style="color: #7c3aed;"></i>Findings
+                        </div>
+                        <div class="voice-capture-tile @(capturedSections.Contains("DIAGNOSIS") ? "captured" : "")">
+                            <i class="fa-solid fa-heart-pulse" style="color: #0d9488;"></i>Diagnosis
+                        </div>
+                        <div class="voice-capture-tile @(capturedSections.Contains("RX") ? "captured" : "")">
+                            <i class="fa-solid fa-pills" style="color: #f59e0b;"></i>Medicines
+                        </div>
+                        <div class="voice-capture-tile @(capturedSections.Contains("INV") ? "captured" : "")">
+                            <i class="fa-solid fa-flask" style="color: #0284c7;"></i>Tests
+                        </div>
+                        <div class="voice-capture-tile @(capturedSections.Contains("PLAN") ? "captured" : "")">
+                            <i class="fa-solid fa-calendar-check" style="color: #6366f1;"></i>Plan
+                        </div>
+                    </div>
+                }
+                else
+                {
+                    <div class="voice-mascot-hero">
+                        <img src="/images/consultation/voice-mascot.jpg" alt="AI Voice Assistant" class="voice-mascot-img" />
+                        <div class="voice-mascot-title">AI Medical Scribe</div>
+                        <div class="voice-mascot-sub">Speak naturally — symptoms, vitals, diagnosis, Rx, labs &amp; plan</div>
+                    </div>
+                }
+
+                <div class="voice-mic-stage" style="padding-top: 10px;">
+                    <div class="voice-wave-row" style="gap: 14px;">
+                        <div class="voice-wave-bars @(activeSpeechTarget == "SMART" && !isSpeechPaused ? "active" : "")">
+                            <span class="voice-wave-bar" style="height: 12px;"></span>
+                            <span class="voice-wave-bar" style="height: 22px;"></span>
+                            <span class="voice-wave-bar" style="height: 30px;"></span>
+                            <span class="voice-wave-bar" style="height: 18px;"></span>
+                            <span class="voice-wave-bar" style="height: 26px;"></span>
+                        </div>
+
+                        <div class="voice-orb-shell @(activeSpeechTarget == "SMART" ? (isSpeechPaused ? "paused" : "listening") : "")">
+                            @if (activeSpeechTarget == "SMART")
+                            {
+                                <button type="button"
+                                        class="voice-big-mic-btn @(isSpeechPaused ? "paused" : "listening")"
+                                        @onclick="() => isSpeechPaused ? ResumeSpeechAsync() : PauseSpeechAsync()"
+                                        title="@(isSpeechPaused ? "Resume Recording" : "Pause Recording")">
+                                    <i class="bi @(isSpeechPaused ? "bi-play-fill" : "bi-pause-fill")"></i>
+                                </button>
+                            }
+                            else
+                            {
+                                <button type="button"
+                                        class="voice-big-mic-btn"
+                                        @onclick='() => ToggleSpeechAsync("SMART")'
+                                        title="Click to Start Recording">
+                                    <i class="bi bi-mic-fill"></i>
+                                </button>
+                            }
+                        </div>
+
+                        <div class="voice-wave-bars @(activeSpeechTarget == "SMART" && !isSpeechPaused ? "active" : "")">
+                            <span class="voice-wave-bar" style="height: 26px;"></span>
+                            <span class="voice-wave-bar" style="height: 18px;"></span>
+                            <span class="voice-wave-bar" style="height: 30px;"></span>
+                            <span class="voice-wave-bar" style="height: 22px;"></span>
+                            <span class="voice-wave-bar" style="height: 12px;"></span>
+                        </div>
+                    </div>
+
+                    @if (activeSpeechTarget == "SMART")
+                    {
+                        <div class="voice-btn-row">
+                            @if (isSpeechPaused)
+                            {
+                                <button type="button" class="btn-start-recording" style="flex: 1;" @onclick="ResumeSpeechAsync">
+                                    <i class="bi bi-play-fill"></i>
+                                    <span>Resume</span>
+                                </button>
+                            }
+                            else
+                            {
+                                <button type="button" class="btn-pause-recording" @onclick="PauseSpeechAsync">
+                                    <i class="bi bi-pause-fill"></i>
+                                    <span>Pause</span>
+                                </button>
+                            }
+                            <button type="button" class="btn-end-recording" @onclick="EndSpeechAsync">
+                                <i class="bi bi-stop-fill"></i>
+                                <span>End</span>
+                            </button>
+                            <button type="button" class="btn-cancel-recording" @onclick="CancelSpeechAsync" title="Discard this recording">
+                                <i class="bi bi-x-lg"></i>
+                                <span>Cancel</span>
+                            </button>
+                        </div>
+                    }
+                    else
+                    {
+                        <button type="button" class="btn-start-recording" @onclick='() => ToggleSpeechAsync("SMART")'>
+                            <i class="bi bi-play-fill"></i>
+                            <span>Start Recording</span>
+                        </button>
+                    }
+
+                    <div style="font-size: 0.67rem; color: #64748b; text-align: center; line-height: 1.35;">
+                        After recording, voice notes are organized into the matching editable sections for doctor review.
+                    </div>
+                    <div style="display: flex; align-items: center; justify-content: center; gap: 12px; flex-wrap: wrap;">
+                        @if (hasVoiceBackup)
+                        {
+                            <button type="button" class="card-action-link" style="font-size: 0.7rem;" @onclick="DownloadVoiceBackupAsync">
+                                <i class="bi bi-download"></i> Download Latest (.webm)
+                            </button>
+                        }
+                        <button type="button" class="card-action-link" style="font-size: 0.7rem;" @onclick="OpenAudioHistoryAsync">
+                            <i class="bi bi-collection-play"></i> Audio History
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Medical History Card -->
+            <div class="consult-card">
+                <div class="consult-card-header" style="margin-bottom: 5px;">
+                    <div class="consult-card-title">
+                        <i class="bi bi-clock-history" style="color: #2563eb;"></i>
+                        <span>Medical History</span>
+                    </div>
+                    <button type="button" class="card-action-link" @onclick="() => showCaseHistoryModal = true">View All →</button>
+                </div>
+                <div style="font-size: 0.72rem; color: #475569; line-height: 1.55;">
+                    <div><strong>Past Illness :</strong> @(string.IsNullOrWhiteSpace(pastIllnessText) ? "None recorded" : pastIllnessText) | <strong>Allergies :</strong> @allergiesText</div>
+                    <div><strong>Previous Visits :</strong> @previousVisitCount visit(s)</div>
+                </div>
+            </div>
+
+            <!-- Clinical Examination Card -->
+            <div class="consult-card">
+                <div class="consult-card-header" style="margin-bottom: 4px;">
+                    <div class="consult-card-title">
+                        <i class="bi bi-stethoscope" style="color: #2563eb;"></i>
+                        <span>Clinical Examination</span>
+                    </div>
+                    <button type="button" class="card-action-link" @onclick="() => showExamEditor = !showExamEditor">
+                        @(showExamEditor ? "Done" : "View →")
+                    </button>
+                </div>
+                @if (showExamEditor)
+                {
+                    <textarea class="consult-textarea" rows="2" placeholder="General • Systemic • Local findings..." @bind="clinicalExamination"></textarea>
+                }
+                else
+                {
+                    <div style="font-size: 0.73rem; color: #475569;">
+                        @(string.IsNullOrWhiteSpace(clinicalExamination) ? "General • Systemic • Local" : clinicalExamination)
+                    </div>
+                }
+            </div>
+        </div>
+
+        <!-- CENTER COLUMN -->
+        <div class="consult-col">
+            <!-- Clinical Notes Card -->
+            <div class="consult-card" style="padding: 10px 14px;">
+                <div class="consult-card-header" style="margin-bottom: 6px;">
+                    <div class="consult-card-title">
+                        <i class="fa-solid fa-file-medical" style="color: #2563eb;"></i>
+                        <span>Clinical Notes</span>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                        <span class="voice-ready-pill">
+                            <i class="bi bi-check-circle-fill"></i> Auto Saved
+                        </span>
+                        <button type="button" class="btn-icon-soft" style="width: 24px; height: 24px;" title="@(expandNotes ? "Collapse notes" : "Expand notes")" @onclick="ToggleExpandNotesAsync">
+                            <i class="bi @(expandNotes ? "bi-arrows-angle-contract" : "bi-arrows-angle-expand")"></i>
+                        </button>
+                        <button type="button" class="btn-icon-soft" style="width: 24px; height: 24px;" @onclick="() => showNotesBody = !showNotesBody">
+                            <i class="bi @(showNotesBody ? "bi-chevron-up" : "bi-chevron-down")"></i>
+                        </button>
+                    </div>
+                </div>
+                @if (showNotesBody)
+                {
+                    <textarea class="consult-textarea consult-textarea-autogrow @(expandNotes ? "expanded" : "")" rows="3" placeholder="Patient presented with..." @bind="clinicalNotes" @bind:event="oninput" @onkeyup="TriggerAutoGrowAsync"></textarea>
+                    <div style="display: flex; justify-content: flex-end; margin-top: 6px;">
+                        <button type="button" class="btn-pill-soft" @onclick='() => ToggleSpeechAsync("NOTES")'>
+                            <i class="bi bi-mic-fill"></i> @(activeSpeechTarget == "NOTES" ? "Listening..." : "Voice to Text")
+                        </button>
+                    </div>
+                }
+            </div>
+
+            <!-- 2x2 Numbered Clinical Grid (Exact Tinted Headers & Icons) -->
+            <div class="center-2x2-grid">
+                <!-- 1. Diagnosis -->
+                <div class="consult-card numbered-card" style="position: relative;">
+                    <div class="numbered-card-header hdr-diag">
+                        <div class="consult-card-title">
+                            <i class="fa-solid fa-stethoscope" style="color: #2563eb; font-size: 1.05rem;"></i>
+                            <span>1. Diagnosis</span>
+                        </div>
+                        <button type="button" class="card-action-link" @onclick="AddCurrentDiagnosisChip">+ Add Diagnosis</button>
+                    </div>
+                    <div class="numbered-card-body">
+                        <textarea @ref="diagnosisInputRef"
+                                  class="consult-textarea"
+                                  rows="2"
+                                  placeholder="Enter diagnosis & press Enter..."
+                                  value="@diagnosisText"
+                                  @oninput="OnDiagnosisInputAsync"
+                                  @onkeydown="OnDiagnosisKeyDownAsync"></textarea>
+
+                        @if (icdSuggestions.Any())
+                        {
+                            <div style="position: absolute; left: 12px; right: 12px; z-index: 40; background: #fff; border: 1px solid #cbd5e1; border-radius: 10px; box-shadow: 0 10px 24px rgba(15,23,42,0.14); max-height: 150px; overflow-y: auto;">
+                                @foreach (var icd in icdSuggestions)
+                                {
+                                    <div style="padding: 6px 10px; font-size: 0.76rem; cursor: pointer; border-bottom: 1px solid #f1f5f9; display: flex; justify-content: space-between;"
+                                         @onclick="() => SelectIcd(icd)">
+                                        <span>@icd.icd_description</span>
+                                        <span class="soft-chip">@icd.icd_code</span>
+                                    </div>
+                                }
+                            </div>
+                        }
+
+                        <div class="chip-row">
+                            @foreach (var d in diagnosisChips)
+                            {
+                                <span class="soft-chip" @onclick="() => diagnosisChips.Remove(d)">@d ×</span>
+                            }
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 2. Prescription -->
+                <div class="consult-card numbered-card">
+                    <div class="numbered-card-header hdr-rx">
+                        <div class="consult-card-title">
+                            <i class="fa-solid fa-pills" style="color: #16a34a; font-size: 1.05rem;"></i>
+                            <span>2. Prescription</span>
+                        </div>
+                        <button type="button" class="card-action-link" @onclick="() => showAddMedicineModal = true">+ Add Medicine</button>
+                    </div>
+                    <div class="numbered-card-body">
+                        @if (!prescriptions.Any())
+                        {
+                            <div style="text-align: center; color: #64748b; padding: 14px; font-size: 0.78rem;">
+                                No medicines added yet. Click <strong>+ Add Medicine</strong> to prescribe.
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="soft-chips-row">
+                                @for (int i = 0; i < prescriptions.Count; i++)
+                                {
+                                    var idx = i;
+                                    var rx = prescriptions[idx];
+                                    var daysLabel = rx.days.HasValue && rx.days.Value > 0 ? $"{rx.days.Value}d" : (rx.duration ?? "3d");
+                                    <div class="rx-pill-chip" title="Click to view / edit full prescription details" @onclick="() => showAddMedicineModal = true">
+                                        <i class="fa-solid fa-capsules" style="font-size: 0.75rem;"></i>
+                                        <span>@rx.drug_name</span>
+                                        <span class="rx-pill-days">@daysLabel</span>
+                                        <button type="button" class="rx-pill-remove" title="Remove" @onclick:stopPropagation="true" @onclick="() => RemovePrescriptionAsync(idx)">×</button>
+                                    </div>
+                                }
+                            </div>
+                        }
+                    </div>
+                </div>
+
+                <!-- 3. Investigations -->
+                <div class="consult-card numbered-card">
+                    <div class="numbered-card-header hdr-inv">
+                        <div class="consult-card-title">
+                            <i class="fa-solid fa-flask" style="color: #ea580c; font-size: 1.05rem;"></i>
+                            <span>3. Investigations</span>
+                        </div>
+                        <button type="button" class="card-action-link" @onclick="() => showInvestigationModal = true">+ Add Test</button>
+                    </div>
+                    <div class="numbered-card-body">
+                        <div class="chip-row" style="margin-top: 2px;">
+                            @if (!investigations.Any())
+                            {
+                                @foreach (var qt in quickInvestigationChips)
+                                {
+                                    <span class="soft-chip" style="background: #f8fafc; color: #475569;" @onclick="() => ToggleQuickInvestigation(qt)">+ @qt</span>
+                                }
+                            }
+                            else
+                            {
+                                @for (int i = 0; i < investigations.Count; i++)
+                                {
+                                    var idx = i;
+                                    var inv = investigations[idx];
+                                    <span class="soft-chip" @onclick="() => RemoveInvestigationAsync(idx)">@inv.test_name ×</span>
+                                }
+                            }
+                        </div>
+                    </div>
+                </div>
+
+                <!-- 4. Treatment Plan -->
+                <div class="consult-card numbered-card">
+                    <div class="numbered-card-header hdr-plan">
+                        <div class="consult-card-title">
+                            <i class="fa-solid fa-clipboard-check" style="color: #7c3aed; font-size: 1.05rem;"></i>
+                            <span>4. Treatment Plan</span>
+                        </div>
+                        <button type="button" class="card-action-link" @onclick='() => ToggleSpeechAsync("ADVICE")'>+ Add Plan</button>
+                    </div>
+                    <div class="numbered-card-body">
+                        <textarea class="consult-textarea consult-textarea-autogrow" rows="3" placeholder="Rest, fluids, paracetamol. Review if not better in 3 days." @bind="adviceText" @bind:event="oninput" @onkeyup="TriggerAutoGrowAsync"></textarea>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- RIGHT COLUMN -->
+        <div class="consult-col consult-col-right">
+            <!-- Vital Signs Trend Chart -->
+            <VitalSignsTrendCard LatestVitals="@latestVitals" VisitDate="@(activePatient?.VisitDate ?? DateTime.Today)" />
+
+            <!-- Patient Tools Card (Replaces Smart Suggestions) -->
+            <div class="consult-card">
+                <div class="consult-card-header" style="margin-bottom: 10px;">
+                    <div class="consult-card-title">
+                        <i class="bi bi-grid-fill" style="color: #2563eb;"></i>
+                        <span>Patient Tools</span>
+                    </div>
+                </div>
+
+                <div class="patient-tools-grid">
+                    <button type="button" class="patient-tool-tile" @onclick="() => showVitalsModal = true">
+                        <i class="bi bi-heart-pulse-fill"></i>
+                        <span>Quick Vitals</span>
+                    </button>
+                    <button type="button" class="patient-tool-tile" @onclick="CopyLastVisitRxAsync">
+                        <i class="bi bi-file-earmark-medical-fill"></i>
+                        <span>Previous Prescriptions</span>
+                    </button>
+                    <button type="button" class="patient-tool-tile" @onclick="() => showTemplatesModal = true">
+                        <i class="bi bi-journal-medical"></i>
+                        <span>Rx Templates</span>
+                    </button>
+                    <button type="button" class="patient-tool-tile" @onclick="() => showGuidelinesModal = true">
+                        <i class="bi bi-book-fill"></i>
+                        <span>Clinical Guidelines</span>
+                    </button>
+                </div>
+            </div>
+
+            <!-- Follow-up Reminder Card -->
+            <div class="consult-card">
+                <div class="consult-card-header" style="margin-bottom: 10px;">
+                    <div class="consult-card-title">
+                        <i class="bi bi-calendar-check-fill" style="color: #2563eb;"></i>
+                        <span>Follow-up</span>
+                    </div>
+                    <select class="followup-select-pill" value="@selectedFollowUpDaysOption" @onchange="OnFollowUpDaysOptionChanged">
+                        <option value="3">In 3 Days</option>
+                        <option value="4">In 4 Days</option>
+                        <option value="5">In 5 Days</option>
+                        <option value="7">In 7 Days</option>
+                        <option value="14">In 14 Days</option>
+                        <option value="30">In 1 Month</option>
+                    </select>
+                </div>
+
+                <div style="display: flex; align-items: center; gap: 8px; font-size: 0.74rem; color: #334155; margin-bottom: 10px;">
+                    <span><strong>Next Visit:</strong></span>
+                    <input type="date" class="consult-textarea" style="padding: 4px 8px; width: auto; flex: 1;" @bind="followUpDate" />
+                </div>
+
+                <button type="button" class="btn-set-reminder" @onclick="SetFollowUpReminderAsync">
+                    <i class="bi bi-bell-fill"></i>
+                    <span>@(followUpReminder && followUpDate.HasValue ? $"Reminder Set ({followUpDate.Value:dd-MMM-yyyy})" : "Set Reminder")</span>
+                </button>
+            </div>
+        </div>
+    </section>
+
+    <!-- Action Footer -->
+    <footer class="consult-footer" style="justify-content: flex-end;">
+        <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+            <button type="button" class="btn-footer-outline" @onclick='() => Navigation.NavigateTo("/booking/doctor")'>
+                <i class="bi bi-x-lg"></i> Close
+            </button>
+            <button type="button" class="btn-footer-outline" @onclick='() => OpenPrintModal("SHEET")'>
+                <i class="bi bi-printer"></i> Print Case Sheet
+            </button>
+            <button type="button" class="btn-footer-outline" disabled="@isSaving" @onclick="() => SaveCaseSheetAsync(false)">
+                <i class="bi bi-save"></i> @(isSaving ? "Saving..." : "Save Draft")
+            </button>
+            <button type="button" class="btn-footer-primary" disabled="@isSaving" @onclick="() => SaveCaseSheetAsync(true)">
+                <i class="bi bi-check2-circle"></i> Finalize Case Sheet
+            </button>
+        </div>
+    </footer>
+</div>
+
+<!-- Modals -->
+<PatientSearchModal @bind-Visible="showPatientSearchModal"
+                    Patients="@allPatients"
+                    InitialSelection="@activePatient"
+                    OnPatientSelected="SelectPatientAsync" />
+
+<VitalsModal @bind-Visible="showVitalsModal"
+             Patient="@activePatient"
+             ExistingVitals="@latestVitals"
+             OnSaved="(v) => { latestVitals = v; }" />
+
+<AddMedicineModal @bind-Visible="showAddMedicineModal"
+                  Patient="@activePatient"
+                  ExistingPrescriptions="@prescriptions"
+                  OnPrescriptionsSaved="(list) => { prescriptions = list; }"
+                  OnOpenTemplates="() => showTemplatesModal = true"
+                  OnImportLastVisit="CopyLastVisitRxAsync" />
+
+<InvestigationModal @bind-Visible="showInvestigationModal"
+                    OnInvestigationAdded="(inv) => investigations.Add(inv)" />
+
+<TemplatesModal @bind-Visible="showTemplatesModal"
+                DCode="@(currentDoctorDcode ?? activePatient?.DCode ?? 0)"
+                CurrentPrescriptions="@prescriptions"
+                OnTemplateApplied="ApplyTemplate" />
+
+<CaseHistoryModal @bind-Visible="showCaseHistoryModal"
+                  Patient="@activePatient" />
+
+<PrintCaseSheetModal @bind-Visible="showPrintModal"
+                     Mode="@printMode"
+                     Patient="@activePatient"
+                     DoctorName="@doctorDisplayName"
+                     ClinicalNotes="@clinicalNotes"
+                     Diagnosis="@diagnosisText"
+                     Advice="@adviceText"
+                     Prescriptions="@prescriptions" />
+
+@if (showAudioHistoryModal)
+{
+    <div class="consult-modal-backdrop" @onclick="() => showAudioHistoryModal = false">
+        <div class="consult-modal-card" style="max-width: 720px; width: 94vw;" @onclick:stopPropagation>
+            <div class="consult-modal-header">
+                <div class="consult-modal-title">
+                    <i class="bi bi-collection-play"></i>
+                    <span>Saved Voice Recordings @(activePatient != null ? $"— {activePatient.PatientName}" : "")</span>
+                </div>
+                <button type="button" class="consult-modal-close" @onclick="() => showAudioHistoryModal = false"><i class="bi bi-x-lg"></i></button>
+            </div>
+            <div class="consult-modal-body" style="max-height: 440px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;">
+                @if (!audioHistoryItems.Any())
+                {
+                    <div style="text-align: center; color: #64748b; padding: 28px; font-size: 0.84rem;">
+                        No saved voice recordings yet. Save a consultation after recording to keep it in Audio History.
+                    </div>
+                }
+                else
+                {
+                    @foreach (var rec in audioHistoryItems)
+                    {
+                        <div style="border: 1px solid #e2e8f0; border-radius: 12px; padding: 10px 14px; background: #f8fbff; display: flex; flex-direction: column; gap: 6px;">
+                            <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px;">
+                                <div>
+                                    <div style="font-weight: 700; font-size: 0.84rem; color: #0f172a;">@rec.patientName — @rec.reason</div>
+                                    <div style="font-size: 0.72rem; color: #64748b;">Visit: @rec.visitNo · @rec.dateTimeText · <code>@rec.fileName</code></div>
+                                </div>
+                                <button type="button" class="btn-pill-soft" @onclick="() => DownloadHistoryAudioAsync(rec.id)">
+                                    <i class="bi bi-download"></i> Save
+                                </button>
+                            </div>
+                            @if (!string.IsNullOrWhiteSpace(rec.audioUrl))
+                            {
+                                <audio controls src="@rec.audioUrl" style="width: 100%; height: 32px;"></audio>
+                            }
+                        </div>
+                    }
+                }
+            </div>
+        </div>
+    </div>
+}
+
+@if (showGuidelinesModal)
+{
+    <div class="consult-modal-backdrop" @onclick="() => showGuidelinesModal = false">
+        <div class="consult-modal" style="max-width: 680px;" @onclick:stopPropagation="true">
+            <div class="consult-modal-header">
+                <div><i class="bi bi-book-fill"></i> Clinical Guidelines — General Physician (OPD)</div>
+                <button type="button" class="btn-close btn-close-white" @onclick="() => showGuidelinesModal = false"></button>
+            </div>
+            <div class="consult-modal-body" style="display: flex; flex-direction: column; gap: 10px; max-height: 460px; overflow-y: auto;">
+                @foreach (var g in clinicalGuidelinesList)
+                {
+                    <div style="border: 1px solid #e2e8f0; border-radius: 12px; padding: 12px 14px; background: #f8fbff; display: flex; flex-direction: column; gap: 6px;">
+                        <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px;">
+                            <div style="font-weight: 700; font-size: 0.86rem; color: #0f172a;">@g.Title</div>
+                            <button type="button" class="btn-pill-soft" @onclick="() => ApplyGuideline(g)">
+                                <i class="bi bi-plus-circle"></i> Apply to Plan &amp; Tests
+                            </button>
+                        </div>
+                        <div style="font-size: 0.76rem; color: #334155;"><strong>Investigations:</strong> @string.Join(", ", g.Tests)</div>
+                        <div style="font-size: 0.76rem; color: #475569;"><strong>Treatment Plan:</strong> @g.Plan</div>
+                    </div>
+                }
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private const string FollowUpAppliedMsg = "Follow-up set for 3 days from today.";
+
+    private int? currentDoctorDcode;
+    private string doctorDisplayName = "Doctor";
+    private string doctorSpecialty = "General Physician";
+
+    private bool showPatientSearchModal;
+    private bool showVitalsModal;
+    private bool showAddMedicineModal;
+    private bool showInvestigationModal;
+    private bool showTemplatesModal;
+    private bool showCaseHistoryModal;
+    private bool showPrintModal;
+    private bool showAudioHistoryModal;
+    private bool showGuidelinesModal;
+
+    private record ClinicalGuidelineItem(string Title, string[] Tests, string Plan);
+    private static readonly ClinicalGuidelineItem[] clinicalGuidelinesList =
+    [
+        new("Acute Viral Fever / URTI", ["CBC", "CRP"], "Adequate oral fluids, rest, warm salt-water gargling, antipyretics SOS. Review in 3 days or earlier if red flags."),
+        new("Suspected Dengue Fever", ["CBC", "Dengue NS1 Antigen", "Platelet Count"], "Strict oral hydration, Paracetamol only (avoid NSAIDs/Aspirin), daily platelet monitoring. Immediate review if warning signs."),
+        new("Acute Gastritis / Dyspepsia", ["CBC", "LFT"], "Bland soft diet, avoid spicy/oily food, coffee/tea. Small frequent meals and adequate hydration."),
+        new("Hypertension Follow-up", ["Serum Electrolytes", "RFT", "Lipid Profile"], "Low-salt DASH diet, 30 min daily brisk walk, regular home BP charting, strict medication adherence."),
+        new("Type 2 Diabetes Follow-up", ["FBS", "PPBS", "HbA1c", "RFT"], "Low-glycemic balanced diet, regular exercise, foot care, periodic glycemic monitoring.")
+    ];
+
+    private void ApplyGuideline(ClinicalGuidelineItem g)
+    {
+        foreach (var t in g.Tests)
+        {
+            if (!investigations.Any(x => string.Equals(x.test_name, t, StringComparison.OrdinalIgnoreCase)))
+            {
+                investigations.Add(new OpInvestigationDetailModel { test_name = t, result_status = "PENDING" });
+            }
+        }
+        adviceText = string.IsNullOrWhiteSpace(adviceText)
+            ? g.Plan
+            : $"{adviceText.TrimEnd()}\n{g.Plan}";
+        showGuidelinesModal = false;
+        ToastService.ShowSuccess($"Applied {g.Title} guideline.");
+    }
+    private bool showExamEditor;
+    private bool showNotesBody = true;
+    private bool expandNotes;
+    private bool showNotificationsPopover;
+    private bool followUpReminder = true;
+    private int selectedFollowUpDaysOption = 3;
+    private string? lastAutoGrowSignature;
+    private List<DoctorNotificationItem> doctorNotifications = new();
+
+    private class DoctorNotificationItem
+    {
+        public string Title { get; set; } = string.Empty;
+        public string Message { get; set; } = string.Empty;
+        public string Icon { get; set; } = "bi-bell-fill";
+        public string Color { get; set; } = "#2563eb";
+        public string TimeText { get; set; } = DateTime.Now.ToString("hh:mm tt");
+        public bool IsRead { get; set; }
+        public ConsultationPatientItem? Patient { get; set; }
+    }
+
+    private int UnreadNotificationCount => doctorNotifications.Count(n => !n.IsRead);
+
+    private string printMode = "SHEET";
+    private bool isSaving;
+    private bool isProcessingSpeech;
+    private bool isSpeechPaused;
+    private bool isWaitingConfirmation;
+    private bool hasVoiceBackup;
+    private bool voiceBackupSavedForCurrentRecording;
+    private ElementReference diagnosisInputRef;
+    private string? liveSessionDiagnosisChip;
+    private List<string> liveSessionTestNames = new();
+    private List<AudioHistoryEntry> audioHistoryItems = new();
+
+    private class AudioHistoryEntry
+    {
+        public string id { get; set; } = string.Empty;
+        public string patientName { get; set; } = string.Empty;
+        public string reason { get; set; } = string.Empty;
+        public string visitNo { get; set; } = string.Empty;
+        public string dateTimeText { get; set; } = string.Empty;
+        public string fileName { get; set; } = string.Empty;
+        public string audioUrl { get; set; } = string.Empty;
+    }
+    private string? activeSpeechTarget;
+    private string liveTranscript = string.Empty;
+    private string accumulatedSmartTranscript = string.Empty;
+    private string speechBaseClinicalNotes = string.Empty;
+    private string speechBaseAdviceText = string.Empty;
+    private string speechBaseExamText = string.Empty;
+    private string speechBaseDiagnosisText = string.Empty;
+    private List<string> speechBaseDiagnosisChips = new();
+    private List<OpPrescriptionDetailModel> speechBasePrescriptions = new();
+    private List<OpInvestigationDetailModel> speechBaseInvestigations = new();
+    private DateTime lastLiveParseUtc = DateTime.MinValue;
+    private bool hasLiveAiSynced;
+    private List<item_master>? cachedLivePharmacyItems;
+    private DotNetObjectReference<DoctorConsultation>? dotNetSpeechRef;
+
+    private string? currentSheetId;
+    private List<CustomerModel> customersList = new();
+    private List<ConsultationPatientItem> allPatients = new();
+    private List<ConsultationPatientItem> waitingPatients = new();
+    private List<ConsultationPatientItem> visitedPatients = new();
+    private ConsultationPatientItem? activePatient;
+
+    // Clinical State
+    private string clinicalNotes = string.Empty;
+    private string clinicalExamination = string.Empty;
+    private string diagnosisText = string.Empty;
+    private string? selectedIcdCode;
+    private string adviceText = string.Empty;
+    private string pastIllnessText = string.Empty;
+    private string allergiesText = "No Known Allergies";
+    private DateTime? followUpDate = DateTime.Today.AddDays(7);
+    private string followUpNotes = string.Empty;
+    private int previousVisitCount;
+
+    private OPRegistrationModel.PatientVitalsModel? latestVitals;
+    private bool isVitalsSavedInDb;
+    private List<OpPrescriptionDetailModel> prescriptions = new();
+    private List<OpInvestigationDetailModel> investigations = new();
+    private List<IcdSearchResult> icdSuggestions = new();
+    private List<string> diagnosisChips = new();
+    private HashSet<string> capturedSections = new();
+    private readonly string[] quickInvestigationChips = { "CBC", "CRP", "Chest X-Ray" };
+
+    protected override async Task OnInitializedAsync()
+    {
+        await ResolveCurrentDoctorAsync();
+        await LoadPatientQueuesAsync();
+        _ = LoadCustomersBackgroundAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            dotNetSpeechRef ??= DotNetObjectReference.Create(this);
+            try { await JSRuntime.InvokeVoidAsync("MedicoUi.registerConsultationShortcuts", dotNetSpeechRef); } catch { }
+        }
+
+        var sig = $"{clinicalNotes?.Length ?? 0}:{adviceText?.Length ?? 0}:{expandNotes}:{showNotesBody}";
+        if (sig != lastAutoGrowSignature)
+        {
+            lastAutoGrowSignature = sig;
+            try { await JSRuntime.InvokeVoidAsync("MedicoUi.autoGrowTextareas"); } catch { }
+        }
+    }
+
+    [JSInvokable]
+    public async Task OpenPatientSearchFromShortcut()
+    {
+        showNotificationsPopover = false;
+        showPatientSearchModal = true;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private void ToggleNotificationsPopover()
+    {
+        showNotificationsPopover = !showNotificationsPopover;
+    }
+
+    private void MarkAllNotificationsRead()
+    {
+        foreach (var n in doctorNotifications) n.IsRead = true;
+    }
+
+    private async Task HandleNotificationClickAsync(DoctorNotificationItem n)
+    {
+        n.IsRead = true;
+        showNotificationsPopover = false;
+        if (n.Patient != null)
+        {
+            await SelectPatientAsync(n.Patient);
+        }
+    }
+
+    private void AddDoctorNotification(string title, string message, string icon = "bi-info-circle-fill", string color = "#2563eb", ConsultationPatientItem? patient = null)
+    {
+        doctorNotifications.Insert(0, new DoctorNotificationItem
+        {
+            Title = title,
+            Message = message,
+            Icon = icon,
+            Color = color,
+            TimeText = DateTime.Now.ToString("hh:mm tt"),
+            Patient = patient
+        });
+        if (doctorNotifications.Count > 25) doctorNotifications.RemoveAt(doctorNotifications.Count - 1);
+    }
+
+    private async Task ToggleExpandNotesAsync()
+    {
+        expandNotes = !expandNotes;
+        if (expandNotes) showNotesBody = true;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task TriggerAutoGrowAsync()
+    {
+        try { await JSRuntime.InvokeVoidAsync("MedicoUi.autoGrowTextareas"); } catch { }
+    }
+
+    private async Task LoadCustomersBackgroundAsync()
+    {
+        await LoadCustomersAsync();
+        if (customersList.Count > 0 && allPatients.Count > 0)
+        {
+            var custMap = customersList.GroupBy(c => (decimal)c.custid).ToDictionary(g => g.Key, g => g.First());
+            foreach (var p in allPatients)
+            {
+                if (custMap.TryGetValue(p.CustId, out var cust))
+                {
+                    if (p.Age == "-" && cust.ageyears > 0) p.Age = $"{cust.ageyears} Yrs";
+                    if (p.Gender == "-" && !string.IsNullOrWhiteSpace(cust.gender)) p.Gender = cust.gender;
+                    if (string.IsNullOrWhiteSpace(p.Mobile) && !string.IsNullOrWhiteSpace(cust.mobile)) p.Mobile = cust.mobile;
+                }
+            }
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task ResolveCurrentDoctorAsync()
+    {
+        try
+        {
+            var userCode = TenantState.UserCode;
+            var authToken = TenantState.AuthToken;
+            var tenantCode = TenantState.TenantCode;
+
+            if (userCode <= 0)
+            {
+                var stored = await _sessionStorage.GetAsync<UserDetailsModel>("UserDetails");
+                if (stored.Success && stored.Value != null)
+                {
+                    userCode = stored.Value.UserCode ?? 0;
+                    authToken = stored.Value.AuthToken ?? authToken;
+                    tenantCode = stored.Value.TenantCode ?? tenantCode;
+                }
+            }
+
+            if (userCode > 0)
+            {
+                var user = await UserService.GetUserMasterAsync(userCode, authToken, tenantCode);
+                if (user?.consultant_dcode is > 0) currentDoctorDcode = user.consultant_dcode.Value;
+            }
+
+            var doctors = await DoctorService.GetDoctorsAsync();
+            var doc = currentDoctorDcode.HasValue
+                ? doctors.FirstOrDefault(d => d.dcode == currentDoctorDcode.Value && !d.deleted)
+                : doctors.FirstOrDefault(d => !d.deleted);
+
+            if (doc != null)
+            {
+                currentDoctorDcode ??= doc.dcode;
+                doctorDisplayName = string.IsNullOrWhiteSpace(doc.name)
+                    ? (doc.doctorfullname ?? $"Dr. {doc.dcode}")
+                    : (doc.name.StartsWith("Dr.", StringComparison.OrdinalIgnoreCase) ? doc.name : $"Dr. {doc.name}");
+
+                var specs = await SpecialtyService.GetDoctorSpecialtiesAsync();
+                var spec = specs.FirstOrDefault(s => s.spcode == doc.spcode);
+                if (spec != null && !string.IsNullOrWhiteSpace(spec.name)) doctorSpecialty = spec.name;
+            }
+        }
+        catch (Exception ex) { Console.WriteLine($"[DoctorConsultation] Error resolving doctor: {ex.Message}"); }
+    }
+
+    private async Task LoadCustomersAsync()
+    {
+        try
+        {
+            using var client = ClientFactory.CreateClient("LabCareUrl");
+            if (!string.IsNullOrEmpty(TenantState.TenantCode))
+            {
+                client.DefaultRequestHeaders.Remove("tenant_code");
+                client.DefaultRequestHeaders.Add("tenant_code", TenantState.TenantCode);
+            }
+            if (!string.IsNullOrEmpty(TenantState.AuthToken))
+            {
+                client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", TenantState.AuthToken);
+            }
+
+            LabSettingModel? setting = null;
+            try { setting = await LabSettingService.GetLabSettingAsync(); } catch { }
+
+            string endpoint = (setting?.show_all_customers ?? true)
+                ? "api/Customer/partition?pagenumber=1&pagesize=10000"
+                : "api/customer/getcus";
+
+            var response = await client.GetAsync(endpoint);
+            if (response.IsSuccessStatusCode)
+            {
+                var json = await response.Content.ReadAsStringAsync();
+                customersList = JsonConvert.DeserializeObject<List<CustomerModel>>(json) ?? new();
+            }
+        }
+        catch (Exception ex) { Console.WriteLine($"[DoctorConsultation] Error loading customers: {ex.Message}"); }
+    }
+
+    private async Task LoadPatientQueuesAsync()
+    {
+        try
+        {
+            var opTask = BookingService.GetAllOpRegistrationsAsync();
+            var ipTask = IpService.GetIpRegistrationsAsync("ADMITTED");
+            await Task.WhenAll(opTask, ipTask);
+
+            var custMap = customersList.GroupBy(c => (decimal)c.custid).ToDictionary(g => g.Key, g => g.First());
+            var combined = new List<ConsultationPatientItem>();
+
+            foreach (var op in opTask.Result)
+            {
+                custMap.TryGetValue(op.custid, out var cust);
+                var name = !string.IsNullOrWhiteSpace(op.patient_name)
+                    ? op.patient_name
+                    : (!string.IsNullOrWhiteSpace(cust?.namewithinitials) ? cust.namewithinitials : cust?.name) ?? $"Patient {op.custid}";
+                var uhid = !string.IsNullOrWhiteSpace(cust?.custcode)
+                    ? cust.custcode
+                    : (!string.IsNullOrWhiteSpace(op.custcode) ? op.custcode : op.op_no);
+
+                combined.Add(new ConsultationPatientItem
+                {
+                    VisitType = "OP",
+                    OpId = op.op_id,
+                    CustId = op.custid,
+                    DCode = op.dcode,
+                    PatientId = uhid ?? string.Empty,
+                    VisitNo = op.op_no ?? string.Empty,
+                    PatientName = name,
+                    Age = cust != null && cust.ageyears > 0 ? $"{cust.ageyears} Yrs" : "-",
+                    Gender = cust?.gender ?? "-",
+                    Mobile = !string.IsNullOrWhiteSpace(op.mobile) ? op.mobile : (cust?.mobile ?? string.Empty),
+                    VisitDate = op.visit_date.ToDateTime(TimeOnly.MinValue),
+                    RegDate = cust?.regdate ?? op.created_at,
+                    VisitStatus = op.visit_status ?? "WAITING",
+                    CreatedAt = op.created_at
+                });
+            }
+
+            foreach (var ip in ipTask.Result)
+            {
+                custMap.TryGetValue(ip.custid, out var cust);
+                var ipRawName = ip.GetPatientName();
+                var name = !string.IsNullOrWhiteSpace(ipRawName)
+                    ? ipRawName
+                    : (!string.IsNullOrWhiteSpace(cust?.namewithinitials) ? cust.namewithinitials : cust?.name) ?? $"IP {ip.ip_no}";
+                var uhid = !string.IsNullOrWhiteSpace(cust?.custcode)
+                    ? cust.custcode
+                    : (!string.IsNullOrWhiteSpace(ip.custcode) ? ip.custcode : (ip.custid > 0 ? ip.custid.ToString("0") : ip.ip_no));
+
+                combined.Add(new ConsultationPatientItem
+                {
+                    VisitType = "IP",
+                    IpId = ip.ip_id,
+                    OpId = ip.op_id,
+                    CustId = ip.custid,
+                    DCode = ip.dcode,
+                    PatientId = uhid ?? string.Empty,
+                    VisitNo = ip.ip_no ?? string.Empty,
+                    PatientName = name,
+                    Age = cust != null && cust.ageyears > 0 ? $"{cust.ageyears} Yrs" : "-",
+                    Gender = cust?.gender ?? "-",
+                    Mobile = !string.IsNullOrWhiteSpace(ip.mobile) ? ip.mobile : (cust?.mobile ?? string.Empty),
+                    VisitDate = ip.admitdate,
+                    RegDate = cust?.regdate ?? ip.admitdate,
+                    VisitStatus = ip.ip_status ?? "ADMITTED",
+                    CreatedAt = ip.admitdate
+                });
+            }
+
+            allPatients = combined.OrderByDescending(x => x.VisitDate).ToList();
+            var today = DateTime.Today;
+            var todayQueue = allPatients.Where(x =>
+                (x.VisitDate.Date == today || x.VisitType == "IP") &&
+                (!currentDoctorDcode.HasValue || x.DCode == currentDoctorDcode.Value)).ToList();
+            if (!todayQueue.Any()) todayQueue = allPatients.Take(30).ToList();
+
+            waitingPatients = todayQueue.Where(x => !x.IsVisited).ToList();
+            visitedPatients = todayQueue.Where(x => x.IsVisited).ToList();
+
+            foreach (var wp in waitingPatients.Take(5))
+            {
+                AddDoctorNotification(
+                    "Patient Waiting",
+                    $"{wp.PatientName} ({wp.VisitType} · {wp.PatientId}) is in your queue.",
+                    "bi-person-check-fill",
+                    "#2563eb",
+                    wp);
+            }
+
+            if (activePatient == null && allPatients.Any())
+            {
+                await SelectPatientAsync(waitingPatients.FirstOrDefault() ?? allPatients.First());
+            }
+        }
+        catch (Exception ex) { Console.WriteLine($"[DoctorConsultation] Error loading queues: {ex.Message}"); }
+    }
+
+    private async Task SelectPatientAsync(ConsultationPatientItem patient)
+    {
+        activePatient = patient;
+        latestVitals = null;
+        prescriptions.Clear();
+        investigations.Clear();
+        diagnosisChips.Clear();
+
+        try
+        {
+            if ((patient.Age == "-" || patient.Gender == "-") && patient.CustId > 0 && customersList.Count > 0)
+            {
+                var cachedCust = customersList.FirstOrDefault(c => (decimal)c.custid == patient.CustId);
+                if (cachedCust != null)
+                {
+                    if (cachedCust.ageyears > 0) patient.Age = $"{cachedCust.ageyears} Yrs";
+                    if (!string.IsNullOrWhiteSpace(cachedCust.gender)) patient.Gender = cachedCust.gender;
+                    if (string.IsNullOrWhiteSpace(patient.Mobile) && !string.IsNullOrWhiteSpace(cachedCust.mobile)) patient.Mobile = cachedCust.mobile;
+                }
+            }
+
+            var custTask = (patient.Age == "-" || patient.Gender == "-") && patient.CustId > 0
+                ? PopulatePatientCustomerDetailsAsync(patient)
+                : Task.CompletedTask;
+            var vitalsTask = BookingService.GetOpVitalsAsync(patient.OpId, patient.IpId);
+            var caseSheetTask = CaseSheetService.GetCaseSheetByVisitAsync(patient.OpId, patient.IpId);
+            var rxTask = CaseSheetService.GetPrescriptionByVisitAsync(patient.OpId, patient.IpId);
+            var historyTask = CaseSheetService.GetPatientHistoryAsync(patient.CustId, 1, 10);
+            await Task.WhenAll(custTask, vitalsTask, caseSheetTask, rxTask, historyTask);
+
+            latestVitals = vitalsTask.Result.OrderByDescending(v => v.vital_id).FirstOrDefault();
+            isVitalsSavedInDb = latestVitals != null;
+
+            var cs = caseSheetTask.Result;
+            if (cs != null)
+            {
+                currentSheetId = cs.sheet_id;
+                clinicalNotes = cs.notes ?? cs.chief_complaint ?? string.Empty;
+                clinicalExamination = cs.examination ?? string.Empty;
+                adviceText = cs.advise ?? string.Empty;
+                followUpDate = cs.followup_date ?? DateTime.Today.AddDays(7);
+                followUpNotes = cs.followup_notes ?? string.Empty;
+
+                if (cs.diagnosis_list != null)
+                {
+                    foreach (var d in cs.diagnosis_list)
+                    {
+                        var label = d.icd_description ?? d.diagnosis_text;
+                        if (!string.IsNullOrWhiteSpace(label)) diagnosisChips.Add(label);
+                    }
+                    diagnosisText = diagnosisChips.FirstOrDefault() ?? string.Empty;
+                    selectedIcdCode = cs.diagnosis_list.FirstOrDefault()?.icd_code;
+                }
+
+                if (cs.investigation?.tests != null) investigations = cs.investigation.tests;
+            }
+            else
+            {
+                currentSheetId = null;
+                clinicalNotes = string.Empty;
+                clinicalExamination = string.Empty;
+                diagnosisText = string.Empty;
+                selectedIcdCode = null;
+                adviceText = string.Empty;
+                followUpDate = DateTime.Today.AddDays(7);
+                followUpNotes = string.Empty;
+            }
+
+            if (rxTask.Result?.items != null) prescriptions = rxTask.Result.items;
+            previousVisitCount = historyTask.Result?.Count ?? 0;
+        }
+        catch (Exception ex) { Console.WriteLine($"[DoctorConsultation] Error loading patient: {ex.Message}"); }
+    }
+
+    private async Task PopulatePatientCustomerDetailsAsync(ConsultationPatientItem patient)
+    {
+        try
+        {
+            using var client = ClientFactory.CreateClient("LabCareUrl");
+            if (!string.IsNullOrEmpty(TenantState.TenantCode))
+            {
+                client.DefaultRequestHeaders.Remove("tenant_code");
+                client.DefaultRequestHeaders.Add("tenant_code", TenantState.TenantCode);
+            }
+            if (!string.IsNullOrEmpty(TenantState.AuthToken))
+            {
+                client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", TenantState.AuthToken);
+            }
+            var cRes = await client.GetAsync($"api/customer/getcusbyid?custid={patient.CustId}");
+            if (!cRes.IsSuccessStatusCode) return;
+
+            var cJson = (await cRes.Content.ReadAsStringAsync())?.Trim();
+            if (string.IsNullOrWhiteSpace(cJson)) return;
+
+            CustomerModel? cust = null;
+            if (cJson.StartsWith("["))
+            {
+                cust = JsonConvert.DeserializeObject<List<CustomerModel>>(cJson)?.FirstOrDefault();
+            }
+            else
+            {
+                cust = JsonConvert.DeserializeObject<CustomerModel>(cJson);
+            }
+
+            if (cust != null)
+            {
+                if (cust.ageyears > 0) patient.Age = $"{cust.ageyears} Yrs";
+                if (!string.IsNullOrWhiteSpace(cust.gender)) patient.Gender = cust.gender;
+                if (string.IsNullOrWhiteSpace(patient.Mobile) && !string.IsNullOrWhiteSpace(cust.mobile)) patient.Mobile = cust.mobile;
+            }
+        }
+        catch { }
+    }
+
+    private void OnFollowUpDaysOptionChanged(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out var days) && days > 0)
+        {
+            selectedFollowUpDaysOption = days;
+            followUpDate = DateTime.Today.AddDays(days);
+            followUpNotes = $"Review after {days} days";
+        }
+    }
+
+    private void SetFollowUpReminderAsync()
+    {
+        followUpReminder = true;
+        followUpDate ??= DateTime.Today.AddDays(selectedFollowUpDaysOption);
+        followUpNotes = $"Review after {selectedFollowUpDaysOption} days";
+        ToastService.ShowSuccess($"Follow-up reminder set for {followUpDate.Value:dd-MM-yyyy}.");
+    }
+
+    private void OpenPatientSearch() => showPatientSearchModal = true;
+    private void OpenPrintModal(string mode) { printMode = mode; showPrintModal = true; }
+
+    private async Task CopyUhidAsync()
+    {
+        if (activePatient == null) return;
+        try { await JSRuntime.InvokeVoidAsync("navigator.clipboard.writeText", activePatient.PatientId); } catch { }
+        ToastService.ShowSuccess($"Copied UHID: {activePatient.PatientId}");
+    }
+
+    private async Task OnDiagnosisInputAsync(ChangeEventArgs e)
+    {
+        diagnosisText = e.Value?.ToString() ?? string.Empty;
+        icdSuggestions = diagnosisText.Trim().Length >= 2
+            ? await CaseSheetService.SearchIcd10Async(diagnosisText.Trim(), 8)
+            : new();
+    }
+
+    private void SelectIcd(IcdSearchResult icd)
+    {
+        diagnosisText = icd.icd_description;
+        selectedIcdCode = icd.icd_code;
+        if (!diagnosisChips.Contains(icd.icd_description, StringComparer.OrdinalIgnoreCase))
+            diagnosisChips.Add(icd.icd_description);
+        icdSuggestions.Clear();
+    }
+
+    private async Task AddCurrentDiagnosisChip()
+    {
+        if (string.IsNullOrWhiteSpace(diagnosisText))
+        {
+            ToastService.ShowInfo("Type a diagnosis and press Enter or click + Add Diagnosis.");
+            try { await diagnosisInputRef.FocusAsync(); } catch { }
+            return;
+        }
+        var val = diagnosisText.Trim();
+        if (!diagnosisChips.Contains(val, StringComparer.OrdinalIgnoreCase))
+            diagnosisChips.Add(val);
+        diagnosisText = string.Empty;
+        icdSuggestions.Clear();
+    }
+
+    private async Task OnDiagnosisKeyDownAsync(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+        {
+            await AddCurrentDiagnosisChip();
+        }
+    }
+
+    private void ToggleQuickInvestigation(string testName)
+    {
+        var existing = investigations.FirstOrDefault(x => x.test_name.Equals(testName, StringComparison.OrdinalIgnoreCase));
+        if (existing != null) investigations.Remove(existing);
+        else investigations.Add(new OpInvestigationDetailModel { test_name = testName, result_status = "PENDING" });
+    }
+
+    private void AppendAdvice(string line)
+    {
+        adviceText = string.IsNullOrWhiteSpace(adviceText) ? line : $"{adviceText} {line}";
+        ToastService.ShowSuccess($"Added: {line}");
+    }
+
+    private void ApplyAllSuggestions()
+    {
+        if (!investigations.Any(x => x.test_name.Equals("CBC", StringComparison.OrdinalIgnoreCase)))
+            investigations.Add(new OpInvestigationDetailModel { test_name = "CBC", result_status = "PENDING" });
+        AppendAdvice("Advise rest, plenty of fluids, and monitor BP regularly.");
+        followUpDate = DateTime.Today.AddDays(3);
+    }
+
+    private void ApplyTemplate(PrescriptionTemplateViewModel tmpl)
+    {
+        if (!string.IsNullOrWhiteSpace(tmpl.topremarks))
+            clinicalNotes = string.IsNullOrWhiteSpace(clinicalNotes) ? tmpl.topremarks : $"{clinicalNotes}\n{tmpl.topremarks}";
+        if (tmpl.items != null)
+        {
+            foreach (var item in tmpl.items)
+            {
+                prescriptions.Add(new OpPrescriptionDetailModel
+                {
+                    drug_name = item.drug_name, drug_code = item.drug_code, dose_unit = item.dose_unit,
+                    frequency = item.frequency, days = item.days, duration = item.days.HasValue ? $"{item.days} Days" : null,
+                    morning = item.morning, afternoon = item.afternoon, evening = item.evening, night = item.night,
+                    after_food = item.after_food, before_food = item.before_food, route = item.route, notes = item.notes
+                });
+            }
+        }
+        ToastService.ShowSuccess($"Applied template '{tmpl.template_name}'.");
+    }
+
+    private async Task CopyLastVisitRxAsync()
+    {
+        if (activePatient == null) return;
+        var lastRx = await CaseSheetService.GetLastVisitPrescriptionAsync(activePatient.CustId, activePatient.OpId);
+        var itemsToCopy = lastRx?.prescription_list?.SelectMany(p => p.items ?? new List<OpPrescriptionDetailModel>()).ToList();
+        if (itemsToCopy != null && itemsToCopy.Any())
+        {
+            prescriptions.AddRange(itemsToCopy);
+            ToastService.ShowSuccess($"Copied {itemsToCopy.Count} medicine(s) from last visit.");
+        }
+        else ToastService.ShowInfo("No previous visit prescription found.");
+    }
+
+    private async Task RemovePrescriptionAsync(int index)
+    {
+        if (index < 0 || index >= prescriptions.Count) return;
+        var item = prescriptions[index];
+        prescriptions.RemoveAt(index);
+        if (!string.IsNullOrWhiteSpace(item.pr_code) && activePatient != null)
+            await CaseSheetService.DeletePrescriptionAsync(item.pr_code, activePatient.OpId, activePatient.IpId);
+    }
+
+    private async Task RemoveInvestigationAsync(int index)
+    {
+        if (index < 0 || index >= investigations.Count) return;
+        var item = investigations[index];
+        investigations.RemoveAt(index);
+        if (item.inv_id != Guid.Empty) await CaseSheetService.DeleteInvestigationAsync(item.inv_id);
+    }
+
+    private async Task SaveCaseSheetAsync(bool finalize)
+    {
+        if (activePatient == null) { ToastService.ShowWarning("Please select a patient first."); return; }
+        isSaving = true;
+        try
+        {
+            var diagItems = new List<string>(diagnosisChips);
+            if (!string.IsNullOrWhiteSpace(diagnosisText) && !diagItems.Contains(diagnosisText.Trim(), StringComparer.OrdinalIgnoreCase))
+                diagItems.Insert(0, diagnosisText.Trim());
+
+            var req = new SaveCaseSheetRequest
+            {
+                op_id = activePatient.OpId?.ToString() ?? string.Empty,
+                ip_id = activePatient.IpId?.ToString(),
+                custid = activePatient.CustId,
+                dcode = currentDoctorDcode ?? activePatient.DCode,
+                sheet_id = currentSheetId,
+                notes = clinicalNotes,
+                chief_complaint = clinicalNotes,
+                examination = clinicalExamination,
+                advise = adviceText,
+                followup_date = followUpDate,
+                followup_notes = followUpNotes,
+                sheet_status = finalize ? "FINAL" : "DRAFT",
+                diagnosis_list = diagItems.Select((d, idx) => new CaseSheetDiagnosisItem
+                {
+                    sno = idx + 1,
+                    icd_code = idx == 0 ? selectedIcdCode : null,
+                    icd_description = d,
+                    diagnosis_text = d,
+                    diagnosis_type = idx == 0 ? "PRIMARY" : "SECONDARY",
+                    status = "ACTIVE"
+                }).ToList(),
+                prescription = prescriptions.Any()
+                    ? new CaseSheetPrescriptionRequest
+                    {
+                        pr_code = prescriptions.FirstOrDefault(p => !string.IsNullOrWhiteSpace(p.pr_code))?.pr_code,
+                        topremarks = adviceText,
+                        items = prescriptions.Select((p, idx) => new CaseSheetPrescriptionItem
+                        {
+                            sno = idx + 1,
+                            drug_name = p.drug_name,
+                            drug_code = p.drug_code,
+                            generic_name = p.generic_name,
+                            batch_no = p.batch_no,
+                            batch_expiry_date = p.batch_expiry_date,
+                            stockcode = p.stockcode,
+                            morning = string.IsNullOrWhiteSpace(p.morning) ? "0" : p.morning,
+                            afternoon = string.IsNullOrWhiteSpace(p.afternoon) ? "0" : p.afternoon,
+                            evening = string.IsNullOrWhiteSpace(p.evening) ? "0" : p.evening,
+                            night = string.IsNullOrWhiteSpace(p.night) ? "0" : p.night,
+                            dose_unit = p.dose_unit,
+                            before_food = p.before_food,
+                            after_food = p.after_food,
+                            days = p.days,
+                            frequency = p.frequency,
+                            qty = p.qty,
+                            rate = p.rate,
+                            mrp = p.mrp,
+                            route = p.route,
+                            notes = p.notes
+                        }).ToList()
+                    }
+                    : null,
+                investigation = investigations.Any()
+                    ? new CaseSheetInvestigationRequest
+                    {
+                        tests = investigations.Select((t, idx) => new CaseSheetInvestigationItem
+                        {
+                            sno = idx + 1,
+                            test_name = t.test_name,
+                            test_code = t.test_code,
+                            test_category = t.test_category,
+                            quantity = t.quantity > 0 ? t.quantity : 1,
+                            rate = t.rate,
+                            amount = t.amount
+                        }).ToList()
+                    }
+                    : null
+            };
+
+            if (latestVitals != null)
+            {
+                await PersistVitalsAsync();
+            }
+
+            var result = await CaseSheetService.SaveCaseSheetAsync(req);
+            if (!result.StartsWith("Error|", StringComparison.OrdinalIgnoreCase))
+            {
+                if (string.IsNullOrWhiteSpace(currentSheetId))
+                {
+                    try
+                    {
+                        var saved = await CaseSheetService.GetCaseSheetByVisitAsync(activePatient.OpId, activePatient.IpId);
+                        if (saved != null) currentSheetId = saved.sheet_id;
+                    }
+                    catch { }
+                }
+                if (finalize && !string.IsNullOrWhiteSpace(currentSheetId))
+                    await CaseSheetService.FinalizeCaseSheetAsync(new FinalizeCaseSheetRequest { sheet_id = currentSheetId, is_consulted = true });
+                ToastService.ShowSuccess(finalize ? "Case sheet finalized successfully." : "Case sheet saved as draft.");
+                AddDoctorNotification(finalize ? "Case Sheet Finalized" : "Draft Saved", $"{activePatient.PatientName}: {diagItems.Count} Dx, {prescriptions.Count} Rx, {investigations.Count} Test(s).", "bi-check-circle-fill", "#16a34a", activePatient);
+
+                if (hasVoiceBackup && !voiceBackupSavedForCurrentRecording)
+                {
+                    voiceBackupSavedForCurrentRecording = true;
+                    var properName = BuildAudioBackupFileName();
+                    var reason = !string.IsNullOrWhiteSpace(diagItems.FirstOrDefault()) ? diagItems.First() : "Consultation";
+                    var visit = !string.IsNullOrWhiteSpace(activePatient.VisitNo) ? activePatient.VisitNo : activePatient.PatientId;
+                    try
+                    {
+                        await JSRuntime.InvokeAsync<bool>("MedicoSpeech.saveAudioToHistory", activePatient.UniqueKey, activePatient.PatientName, reason, visit, DateTime.Now.ToString("dd-MM-yyyy hh:mm tt"), properName);
+                        await JSRuntime.InvokeAsync<bool>("MedicoSpeech.downloadLastAudioBackup", properName);
+                    }
+                    catch { }
+                }
+            }
+            else ToastService.ShowError(result);
+        }
+        finally { isSaving = false; }
+    }
+
+    private string FormatBp(bool includeUnit = true)
+    {
+        if (latestVitals?.bp_systolic.HasValue == true && latestVitals?.bp_diastolic.HasValue == true)
+            return includeUnit ? $"{latestVitals.bp_systolic}/{latestVitals.bp_diastolic} mmHg" : $"{latestVitals.bp_systolic}/{latestVitals.bp_diastolic}";
+        return "-";
+    }
+
+    private async Task ToggleSpeechAsync(string target)
+    {
+        if (activeSpeechTarget == target) { await StopSpeechAsync(); return; }
+        await StopSpeechAsync();
+        isWaitingConfirmation = false;
+        isSpeechPaused = false;
+        activeSpeechTarget = target;
+        liveTranscript = string.Empty;
+        accumulatedSmartTranscript = string.Empty;
+        capturedSections.Clear();
+        dotNetSpeechRef ??= DotNetObjectReference.Create(this);
+        if (target == "SMART")
+        {
+            speechBaseClinicalNotes = clinicalNotes;
+            speechBaseAdviceText = adviceText;
+            speechBaseExamText = clinicalExamination;
+            speechBaseDiagnosisText = diagnosisText;
+            speechBaseDiagnosisChips = new List<string>(diagnosisChips);
+            speechBasePrescriptions = new List<OpPrescriptionDetailModel>(prescriptions);
+            speechBaseInvestigations = new List<OpInvestigationDetailModel>(investigations);
+            lastLiveParseUtc = DateTime.MinValue;
+            hasLiveAiSynced = false;
+            voiceBackupSavedForCurrentRecording = false;
+            liveSessionDiagnosisChip = null;
+            liveSessionTestNames.Clear();
+            try { cachedLivePharmacyItems = await CaseSheetService.GetAllItemsAsync(); } catch { }
+            try { await JSRuntime.InvokeAsync<bool>("MedicoSpeech.startBackupRecording", dotNetSpeechRef); } catch { }
+        }
+        var started = await JSRuntime.InvokeAsync<bool>("MedicoSpeech.startListening", dotNetSpeechRef, "en-IN", target == "SMART");
+        if (!started) activeSpeechTarget = null;
+    }
+
+    private async Task PauseSpeechAsync()
+    {
+        if (activeSpeechTarget != "SMART" || isSpeechPaused) return;
+        isSpeechPaused = true;
+        if (!string.IsNullOrWhiteSpace(liveTranscript))
+        {
+            accumulatedSmartTranscript = liveTranscript;
+        }
+        try { await JSRuntime.InvokeAsync<bool>("MedicoSpeech.pauseListening"); } catch { }
+    }
+
+    private async Task ResumeSpeechAsync()
+    {
+        if (activeSpeechTarget != "SMART" || !isSpeechPaused) return;
+        isSpeechPaused = false;
+        dotNetSpeechRef ??= DotNetObjectReference.Create(this);
+        try { await JSRuntime.InvokeAsync<bool>("MedicoSpeech.resumeListening", dotNetSpeechRef, "en-IN"); } catch { }
+    }
+
+    private async Task EndSpeechAsync()
+    {
+        await StopSpeechAsync();
+    }
+
+    private async Task CancelSpeechAsync()
+    {
+        if (string.IsNullOrEmpty(activeSpeechTarget)) return;
+        activeSpeechTarget = null;
+        isSpeechPaused = false;
+        liveTranscript = string.Empty;
+        accumulatedSmartTranscript = string.Empty;
+        capturedSections.Clear();
+
+        try { await JSRuntime.InvokeVoidAsync("MedicoSpeech.stopListening"); } catch { }
+        try { await JSRuntime.InvokeVoidAsync("MedicoSpeech.stopBackupRecording"); } catch { }
+
+        clinicalNotes = speechBaseClinicalNotes;
+        adviceText = speechBaseAdviceText;
+        clinicalExamination = speechBaseExamText;
+        diagnosisText = speechBaseDiagnosisText;
+        diagnosisChips = new List<string>(speechBaseDiagnosisChips);
+        prescriptions = new List<OpPrescriptionDetailModel>(speechBasePrescriptions);
+        investigations = new List<OpInvestigationDetailModel>(speechBaseInvestigations);
+
+        ToastService.ShowInfo("Recording cancelled.");
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task StopSpeechAsync(bool autoSaveAfterApply = false)
+    {
+        if (string.IsNullOrEmpty(activeSpeechTarget)) return;
+        var target = activeSpeechTarget;
+        var finalSmart = !string.IsNullOrWhiteSpace(liveTranscript) && liveTranscript.Length >= (accumulatedSmartTranscript?.Length ?? 0)
+            ? liveTranscript
+            : accumulatedSmartTranscript;
+        activeSpeechTarget = null;
+        isSpeechPaused = false;
+        try { await JSRuntime.InvokeVoidAsync("MedicoSpeech.stopListening"); } catch { }
+        if (target == "SMART")
+        {
+            bool hasAudio = false;
+            try { hasAudio = await JSRuntime.InvokeAsync<bool>("MedicoSpeech.stopBackupRecording"); hasVoiceBackup = hasAudio; } catch { }
+            if (!string.IsNullOrWhiteSpace(finalSmart) || hasAudio)
+                await ApplySmartSpeechAsync(finalSmart, hasAudio, autoSaveAfterApply);
+        }
+    }
+
+    private string BuildAudioBackupFileName()
+    {
+        static string CleanPart(string? s, string fallback)
+        {
+            if (string.IsNullOrWhiteSpace(s)) return fallback;
+            var cleaned = System.Text.RegularExpressions.Regex.Replace(s.Trim(), @"[^a-zA-Z0-9]+", "_").Trim('_');
+            return string.IsNullOrWhiteSpace(cleaned) ? fallback : (cleaned.Length > 32 ? cleaned.Substring(0, 32) : cleaned);
+        }
+
+        var pName = CleanPart(activePatient?.PatientName, "Patient");
+        var reason = CleanPart(diagnosisChips.FirstOrDefault() ?? diagnosisText, "Consultation");
+        var visit = CleanPart(activePatient?.VisitNo ?? activePatient?.PatientId, "Visit");
+        return $"{pName}_{reason}_{visit}_{DateTime.Now:yyyyMMdd-HHmm}.webm";
+    }
+
+    private async Task DownloadVoiceBackupAsync()
+    {
+        await JSRuntime.InvokeAsync<bool>("MedicoSpeech.downloadLastAudioBackup", BuildAudioBackupFileName());
+    }
+
+    private async Task OpenAudioHistoryAsync()
+    {
+        try
+        {
+            audioHistoryItems = await JSRuntime.InvokeAsync<List<AudioHistoryEntry>>("MedicoSpeech.getAudioHistory", activePatient?.UniqueKey ?? string.Empty) ?? new();
+        }
+        catch { audioHistoryItems = new(); }
+        showAudioHistoryModal = true;
+    }
+
+    private async Task DownloadHistoryAudioAsync(string id)
+    {
+        try { await JSRuntime.InvokeAsync<bool>("MedicoSpeech.downloadHistoryAudio", id); } catch { }
+    }
+
+    [JSInvokable]
+    public async Task OnTtsComplete()
+    {
+        if (!isWaitingConfirmation) return;
+        activeSpeechTarget = "CONFIRM";
+        dotNetSpeechRef ??= DotNetObjectReference.Create(this);
+        await JSRuntime.InvokeAsync<bool>("MedicoSpeech.startListening", dotNetSpeechRef, "en-IN", false);
+        await InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public async Task OnSpeechTranscript(string transcript, bool isFinal)
+    {
+        if (activeSpeechTarget == "SMART")
+        {
+            if (isFinal)
+            {
+                if (!string.IsNullOrWhiteSpace(transcript))
+                {
+                    accumulatedSmartTranscript = string.IsNullOrWhiteSpace(accumulatedSmartTranscript)
+                        ? transcript.Trim()
+                        : $"{accumulatedSmartTranscript} {transcript.Trim()}";
+                }
+                liveTranscript = accumulatedSmartTranscript;
+            }
+            else
+            {
+                liveTranscript = string.IsNullOrWhiteSpace(transcript)
+                    ? accumulatedSmartTranscript
+                    : (string.IsNullOrWhiteSpace(accumulatedSmartTranscript)
+                        ? transcript.Trim()
+                        : $"{accumulatedSmartTranscript} {transcript.Trim()}");
+            }
+
+            if (ConsultationSpeechParser.HasClosingCommand(liveTranscript))
+            {
+                var shouldAutoSave = ConsultationSpeechParser.HasSaveClosingCommand(liveTranscript);
+                accumulatedSmartTranscript = ConsultationSpeechParser.StripClosingCommand(liveTranscript);
+                liveTranscript = accumulatedSmartTranscript;
+                UpdateLiveCapturedSections(liveTranscript);
+                if (!string.IsNullOrWhiteSpace(liveTranscript))
+                    ApplyLiveSpeechSnapshot(liveTranscript);
+                await StopSpeechAsync(shouldAutoSave);
+                return;
+            }
+            UpdateLiveCapturedSections(liveTranscript);
+            if (!hasLiveAiSynced && (isFinal || (DateTime.UtcNow - lastLiveParseUtc).TotalMilliseconds >= 600))
+            {
+                lastLiveParseUtc = DateTime.UtcNow;
+                ApplyLiveSpeechSnapshot(liveTranscript);
+            }
+
+            await InvokeAsync(StateHasChanged);
+            return;
+        }
+
+        liveTranscript = transcript;
+        if (!isFinal) { await InvokeAsync(StateHasChanged); return; }
+
+        switch (activeSpeechTarget)
+        {
+            case "SMART":
+                accumulatedSmartTranscript = liveTranscript;
+                break;
+            case "CONFIRM":
+                activeSpeechTarget = null;
+                isWaitingConfirmation = false;
+                var intent = ConsultationSpeechParser.DetectConfirmationIntent(transcript);
+                if (intent == "PROCEED")
+                {
+                    await SaveCaseSheetAsync(false);
+                    await JSRuntime.InvokeVoidAsync("MedicoSpeech.speakText", "Changes saved as draft.", "en-IN");
+                }
+                else if (intent == "FINALIZE")
+                {
+                    await SaveCaseSheetAsync(true);
+                    await JSRuntime.InvokeVoidAsync("MedicoSpeech.speakText", "Case sheet finalized.", "en-IN");
+                }
+                else if (intent == "CANCEL")
+                {
+                    ToastService.ShowInfo("Hands-free confirmation cancelled.");
+                }
+                else
+                {
+                    await ApplySmartSpeechAsync(transcript);
+                }
+                break;
+            case "NOTES":
+                clinicalNotes = string.IsNullOrWhiteSpace(clinicalNotes) ? transcript : $"{clinicalNotes} {transcript}";
+                break;
+            case "ADVICE":
+                adviceText = string.IsNullOrWhiteSpace(adviceText) ? transcript : $"{adviceText} {transcript}";
+                break;
+        }
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private void UpdateLiveCapturedSections(string text)
+    {
+        var t = (text ?? string.Empty).ToLowerInvariant();
+        if (t.Contains("fever") || t.Contains("cough") || t.Contains("cold") || t.Contains("pain") || t.Contains("symptom") || t.Contains("days"))
+            capturedSections.Add("SYMPTOMS");
+        if (t.Contains("exam") || t.Contains("chest") || t.Contains("vital") || t.Contains("abdomen") || t.Contains("clear") || t.Contains("bp") || t.Contains("normal"))
+            capturedSections.Add("EXAM");
+        if (t.Contains("diagnos") || t.Contains("dengue") || t.Contains("viral") || t.Contains("infection") || t.Contains("bronchitis"))
+            capturedSections.Add("DIAGNOSIS");
+        if (t.Contains("prescrib") || t.Contains("describ") || t.Contains("paracetamol") || t.Contains("tab") || t.Contains("mg") || t.Contains("medicine"))
+            capturedSections.Add("RX");
+        if (t.Contains("cbc") || t.Contains("cpp") || t.Contains("crp") || t.Contains("x-ray") || t.Contains("test") || t.Contains("investigat"))
+            capturedSections.Add("INV");
+        if (t.Contains("advice") || t.Contains("advise") || t.Contains("plan") || t.Contains("fluid") || t.Contains("rest") || t.Contains("follow") || t.Contains("hospital"))
+            capturedSections.Add("PLAN");
+    }
+
+    [JSInvokable]
+    public async Task OnSpeechError(string error)
+    {
+        activeSpeechTarget = null;
+        if (!string.Equals(error, "aborted", StringComparison.OrdinalIgnoreCase)) ToastService.ShowWarning($"Speech recognition: {error}");
+        await InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public async Task OnSpeechEnd()
+    {
+        if (activeSpeechTarget == "SMART")
+        {
+            var text = !string.IsNullOrWhiteSpace(liveTranscript) && liveTranscript.Length >= (accumulatedSmartTranscript?.Length ?? 0)
+                ? liveTranscript
+                : accumulatedSmartTranscript;
+            accumulatedSmartTranscript = string.Empty;
+            activeSpeechTarget = null;
+            if (!string.IsNullOrWhiteSpace(text))
+            {
+                await ApplySmartSpeechAsync(text);
+            }
+        }
+        else activeSpeechTarget = null;
+        await InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public async Task OnLiveAiJson(string json)
+    {
+        if (activeSpeechTarget != "SMART" || isSpeechPaused || string.IsNullOrWhiteSpace(json)) return;
+        var aiParsed = ConsultationSpeechParser.ParseAiJson(json);
+        if (aiParsed == null) return;
+
+        hasLiveAiSynced = true;
+        var regexFallback = ConsultationSpeechParser.Parse(ConsultationSpeechParser.StripClosingCommand(liveTranscript), cachedLivePharmacyItems);
+        ConsultationSpeechParser.MergeMissingFields(aiParsed, regexFallback);
+        ConsultationSpeechParser.EnrichWithPharmacyCodes(aiParsed, cachedLivePharmacyItems);
+
+        if (!string.IsNullOrWhiteSpace(aiParsed.ClinicalNotes))
+        {
+            liveTranscript = aiParsed.ClinicalNotes;
+            clinicalNotes = string.IsNullOrWhiteSpace(speechBaseClinicalNotes) ? aiParsed.ClinicalNotes : $"{speechBaseClinicalNotes}\n{aiParsed.ClinicalNotes}";
+        }
+        if (!string.IsNullOrWhiteSpace(aiParsed.ClinicalExamination))
+            clinicalExamination = string.IsNullOrWhiteSpace(speechBaseExamText) ? aiParsed.ClinicalExamination : $"{speechBaseExamText}. {aiParsed.ClinicalExamination}";
+        if (!string.IsNullOrWhiteSpace(aiParsed.Diagnosis))
+        {
+            diagnosisText = aiParsed.Diagnosis;
+            if (!string.IsNullOrWhiteSpace(liveSessionDiagnosisChip))
+                diagnosisChips.RemoveAll(c => c.Equals(liveSessionDiagnosisChip, StringComparison.OrdinalIgnoreCase));
+            liveSessionDiagnosisChip = aiParsed.Diagnosis;
+            if (!diagnosisChips.Contains(aiParsed.Diagnosis, StringComparer.OrdinalIgnoreCase)) diagnosisChips.Add(aiParsed.Diagnosis);
+        }
+        if (!string.IsNullOrWhiteSpace(aiParsed.Advice))
+            adviceText = string.IsNullOrWhiteSpace(speechBaseAdviceText) ? aiParsed.Advice : $"{speechBaseAdviceText} {aiParsed.Advice}";
+        if (!string.IsNullOrWhiteSpace(aiParsed.FollowUpNotes))
+            followUpNotes = aiParsed.FollowUpNotes;
+        if (aiParsed.FollowUpDays.HasValue)
+            followUpDate = DateTime.Today.AddDays(aiParsed.FollowUpDays.Value);
+        if (activePatient != null)
+        {
+            if (aiParsed.PatientAgeYears is > 0 && (activePatient.Age == "-" || string.IsNullOrWhiteSpace(activePatient.Age)))
+                activePatient.Age = $"{aiParsed.PatientAgeYears.Value} Yrs";
+            if (!string.IsNullOrWhiteSpace(aiParsed.PatientGender) && (activePatient.Gender == "-" || string.IsNullOrWhiteSpace(activePatient.Gender)))
+                activePatient.Gender = aiParsed.PatientGender;
+        }
+
+        foreach (var rx in aiParsed.Prescriptions)
+        {
+            if (!prescriptions.Any(p => p.drug_name.Equals(rx.drug_name, StringComparison.OrdinalIgnoreCase)))
+                prescriptions.Add(rx);
+        }
+        if (aiParsed.Investigations.Any())
+        {
+            foreach (var oldLiveTest in liveSessionTestNames)
+                investigations.RemoveAll(x => x.test_name.Equals(oldLiveTest, StringComparison.OrdinalIgnoreCase));
+            liveSessionTestNames.Clear();
+
+            foreach (var inv in aiParsed.Investigations)
+            {
+                foreach (var canonical in ConsultationSpeechParser.NormalizeAndSplitTestNames(inv.test_name))
+                {
+                    if (!investigations.Any(x => x.test_name.Equals(canonical, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        investigations.Add(new OpInvestigationDetailModel
+                        {
+                            test_name = canonical,
+                            result_notes = inv.result_notes,
+                            result_value = inv.result_value,
+                            result_status = inv.result_status
+                        });
+                        liveSessionTestNames.Add(canonical);
+                    }
+                }
+            }
+        }
+        if (aiParsed.VitalsNormal || aiParsed.BpSystolic.HasValue || aiParsed.BpDiastolic.HasValue || aiParsed.TemperatureF.HasValue || aiParsed.WeightKg.HasValue || aiParsed.Spo2.HasValue || aiParsed.PulseRate.HasValue || aiParsed.RespiratoryRate.HasValue)
+        {
+            latestVitals ??= new OPRegistrationModel.PatientVitalsModel
+            {
+                vital_id = Guid.NewGuid(),
+                op_id = activePatient?.OpId,
+                ip_id = activePatient?.IpId,
+                custid = activePatient?.CustId ?? 0,
+                dcode = currentDoctorDcode ?? activePatient?.DCode ?? 0
+            };
+            if (aiParsed.VitalsNormal)
+            {
+                latestVitals.bp_systolic ??= 120;
+                latestVitals.bp_diastolic ??= 80;
+                latestVitals.temperature_f ??= 98.6m;
+                latestVitals.spo2 ??= 98m;
+                latestVitals.pulse_rate ??= 72;
+            }
+            if (aiParsed.BpSystolic.HasValue) latestVitals.bp_systolic = aiParsed.BpSystolic;
+            if (aiParsed.BpDiastolic.HasValue) latestVitals.bp_diastolic = aiParsed.BpDiastolic;
+            if (aiParsed.TemperatureF.HasValue) latestVitals.temperature_f = aiParsed.TemperatureF;
+            if (aiParsed.WeightKg.HasValue) latestVitals.weight_kg = aiParsed.WeightKg;
+            if (aiParsed.Spo2.HasValue) latestVitals.spo2 = aiParsed.Spo2;
+            if (aiParsed.PulseRate.HasValue) latestVitals.pulse_rate = aiParsed.PulseRate;
+            if (aiParsed.RespiratoryRate.HasValue) latestVitals.respiratory_rate = aiParsed.RespiratoryRate;
+        }
+
+        UpdateLiveCapturedSections(liveTranscript);
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private void ApplyLiveSpeechSnapshot(string transcript)
+    {
+        if (string.IsNullOrWhiteSpace(transcript)) return;
+        var parsed = ConsultationSpeechParser.Parse(transcript, cachedLivePharmacyItems);
+
+        if (!string.IsNullOrWhiteSpace(parsed.ClinicalNotes))
+            clinicalNotes = string.IsNullOrWhiteSpace(speechBaseClinicalNotes) ? parsed.ClinicalNotes : $"{speechBaseClinicalNotes}\n{parsed.ClinicalNotes}";
+        if (!string.IsNullOrWhiteSpace(parsed.ClinicalExamination))
+            clinicalExamination = string.IsNullOrWhiteSpace(speechBaseExamText) ? parsed.ClinicalExamination : $"{speechBaseExamText}. {parsed.ClinicalExamination}";
+        if (!string.IsNullOrWhiteSpace(parsed.Diagnosis))
+        {
+            diagnosisText = parsed.Diagnosis;
+            if (!string.IsNullOrWhiteSpace(liveSessionDiagnosisChip))
+                diagnosisChips.RemoveAll(c => c.Equals(liveSessionDiagnosisChip, StringComparison.OrdinalIgnoreCase));
+            liveSessionDiagnosisChip = parsed.Diagnosis;
+            if (!diagnosisChips.Contains(parsed.Diagnosis, StringComparer.OrdinalIgnoreCase)) diagnosisChips.Add(parsed.Diagnosis);
+        }
+        if (!string.IsNullOrWhiteSpace(parsed.Advice))
+            adviceText = string.IsNullOrWhiteSpace(speechBaseAdviceText) ? parsed.Advice : $"{speechBaseAdviceText} {parsed.Advice}";
+        if (!string.IsNullOrWhiteSpace(parsed.FollowUpNotes))
+            followUpNotes = parsed.FollowUpNotes;
+        if (activePatient != null)
+        {
+            if (parsed.PatientAgeYears is > 0 && (activePatient.Age == "-" || string.IsNullOrWhiteSpace(activePatient.Age)))
+                activePatient.Age = $"{parsed.PatientAgeYears.Value} Yrs";
+            if (!string.IsNullOrWhiteSpace(parsed.PatientGender) && (activePatient.Gender == "-" || string.IsNullOrWhiteSpace(activePatient.Gender)))
+                activePatient.Gender = parsed.PatientGender;
+        }
+
+        foreach (var rem in parsed.RemovedMedicines)
+            prescriptions.RemoveAll(p => p.drug_name.Contains(rem, StringComparison.OrdinalIgnoreCase));
+        foreach (var rx in parsed.Prescriptions)
+        {
+            if (!prescriptions.Any(p => p.drug_name.Equals(rx.drug_name, StringComparison.OrdinalIgnoreCase)))
+                prescriptions.Add(rx);
+        }
+        foreach (var inv in parsed.Investigations)
+        {
+            foreach (var canonical in ConsultationSpeechParser.NormalizeAndSplitTestNames(inv.test_name))
+            {
+                if (!investigations.Any(x => x.test_name.Equals(canonical, StringComparison.OrdinalIgnoreCase)))
+                {
+                    investigations.Add(new OpInvestigationDetailModel { test_name = canonical, result_status = "PENDING" });
+                    liveSessionTestNames.Add(canonical);
+                }
+            }
+        }
+
+        if (parsed.VitalsNormal || parsed.BpSystolic.HasValue || parsed.BpDiastolic.HasValue || parsed.TemperatureF.HasValue || parsed.WeightKg.HasValue || parsed.Spo2.HasValue || parsed.PulseRate.HasValue || parsed.RespiratoryRate.HasValue)
+        {
+            latestVitals ??= new OPRegistrationModel.PatientVitalsModel
+            {
+                vital_id = Guid.NewGuid(),
+                op_id = activePatient?.OpId,
+                ip_id = activePatient?.IpId,
+                custid = activePatient?.CustId ?? 0,
+                dcode = currentDoctorDcode ?? activePatient?.DCode ?? 0
+            };
+            if (parsed.VitalsNormal)
+            {
+                latestVitals.bp_systolic ??= 120;
+                latestVitals.bp_diastolic ??= 80;
+                latestVitals.temperature_f ??= 98.6m;
+                latestVitals.spo2 ??= 98m;
+                latestVitals.pulse_rate ??= 72;
+            }
+            if (parsed.BpSystolic.HasValue) latestVitals.bp_systolic = parsed.BpSystolic;
+            if (parsed.BpDiastolic.HasValue) latestVitals.bp_diastolic = parsed.BpDiastolic;
+            if (parsed.TemperatureF.HasValue) latestVitals.temperature_f = parsed.TemperatureF;
+            if (parsed.WeightKg.HasValue) latestVitals.weight_kg = parsed.WeightKg;
+            if (parsed.Spo2.HasValue) latestVitals.spo2 = parsed.Spo2;
+            if (parsed.PulseRate.HasValue) latestVitals.pulse_rate = parsed.PulseRate;
+            if (parsed.RespiratoryRate.HasValue) latestVitals.respiratory_rate = parsed.RespiratoryRate;
+        }
+
+        if (!string.IsNullOrWhiteSpace(parsed.PastIllness)) pastIllnessText = parsed.PastIllness;
+        if (!string.IsNullOrWhiteSpace(parsed.Allergies)) allergiesText = parsed.Allergies;
+        if (parsed.FollowUpDays.HasValue) followUpDate = DateTime.Today.AddDays(parsed.FollowUpDays.Value);
+    }
+
+    private async Task ApplySmartSpeechAsync(string transcript, bool hasAudio = false, bool autoSaveAfterApply = false)
+    {
+        isProcessingSpeech = true;
+        await InvokeAsync(StateHasChanged);
+        try
+        {
+            List<item_master>? pharmacyItems = cachedLivePharmacyItems;
+            if (pharmacyItems == null)
+            {
+                try { pharmacyItems = await CaseSheetService.GetAllItemsAsync(); } catch { }
+            }
+
+            ParsedConsultationSpeech? parsed = null;
+            if (hasAudio && OpenRouterAiService.IsConfigured)
+            {
+                try
+                {
+                    var orJson = await JSRuntime.InvokeAsync<string?>("MedicoSpeech.parseWithOpenRouterHttp", ConsultationSpeechParser.StripClosingCommand(transcript));
+                    var orParsed = ConsultationSpeechParser.ParseAiJson(orJson);
+                    if (orParsed != null)
+                    {
+                        var regexFallback = ConsultationSpeechParser.Parse(ConsultationSpeechParser.StripClosingCommand(transcript), pharmacyItems);
+                        ConsultationSpeechParser.MergeMissingFields(orParsed, regexFallback);
+                        parsed = orParsed;
+                    }
+                }
+                catch { }
+            }
+
+            parsed ??= await ConsultationSpeechParser.ParseSmartAsync(transcript, pharmacyItems, OllamaAiService, OpenRouterAiService, null);
+
+            if (!string.IsNullOrWhiteSpace(parsed.ClinicalNotes))
+                clinicalNotes = string.IsNullOrWhiteSpace(speechBaseClinicalNotes) ? parsed.ClinicalNotes : $"{speechBaseClinicalNotes}\n{parsed.ClinicalNotes}";
+            if (!string.IsNullOrWhiteSpace(parsed.ClinicalExamination))
+                clinicalExamination = string.IsNullOrWhiteSpace(speechBaseExamText) ? parsed.ClinicalExamination : $"{speechBaseExamText}. {parsed.ClinicalExamination}";
+            if (!string.IsNullOrWhiteSpace(parsed.Diagnosis))
+            {
+                diagnosisText = parsed.Diagnosis;
+                if (!string.IsNullOrWhiteSpace(liveSessionDiagnosisChip))
+                    diagnosisChips.RemoveAll(c => c.Equals(liveSessionDiagnosisChip, StringComparison.OrdinalIgnoreCase));
+                liveSessionDiagnosisChip = parsed.Diagnosis;
+                if (!diagnosisChips.Contains(parsed.Diagnosis, StringComparer.OrdinalIgnoreCase)) diagnosisChips.Add(parsed.Diagnosis);
+            }
+            if (!string.IsNullOrWhiteSpace(parsed.Advice))
+                adviceText = string.IsNullOrWhiteSpace(speechBaseAdviceText) ? parsed.Advice : $"{speechBaseAdviceText} {parsed.Advice}";
+            if (!string.IsNullOrWhiteSpace(parsed.FollowUpNotes))
+                followUpNotes = parsed.FollowUpNotes;
+            if (activePatient != null)
+            {
+                if (parsed.PatientAgeYears is > 0 && (activePatient.Age == "-" || string.IsNullOrWhiteSpace(activePatient.Age)))
+                    activePatient.Age = $"{parsed.PatientAgeYears.Value} Yrs";
+                if (!string.IsNullOrWhiteSpace(parsed.PatientGender) && (activePatient.Gender == "-" || string.IsNullOrWhiteSpace(activePatient.Gender)))
+                    activePatient.Gender = parsed.PatientGender;
+            }
+            // Apply self-correction removals first
+            foreach (var rem in parsed.RemovedMedicines)
+            {
+                prescriptions.RemoveAll(p => p.drug_name.Contains(rem, StringComparison.OrdinalIgnoreCase));
+            }
+            foreach (var rx in parsed.Prescriptions)
+            {
+                if (!prescriptions.Any(p => p.drug_name.Equals(rx.drug_name, StringComparison.OrdinalIgnoreCase)))
+                    prescriptions.Add(rx);
+            }
+            if (parsed.Investigations.Any())
+            {
+                foreach (var oldLiveTest in liveSessionTestNames)
+                    investigations.RemoveAll(x => x.test_name.Equals(oldLiveTest, StringComparison.OrdinalIgnoreCase));
+                liveSessionTestNames.Clear();
+
+                foreach (var inv in parsed.Investigations)
+                {
+                    foreach (var canonical in ConsultationSpeechParser.NormalizeAndSplitTestNames(inv.test_name))
+                    {
+                        if (!investigations.Any(x => x.test_name.Equals(canonical, StringComparison.OrdinalIgnoreCase)))
+                        {
+                            investigations.Add(new OpInvestigationDetailModel
+                            {
+                                test_name = canonical,
+                                result_notes = inv.result_notes,
+                                result_value = inv.result_value,
+                                result_status = inv.result_status
+                            });
+                        }
+                    }
+                }
+            }
+
+            // Save prescription template if doctor asked ("save this medicine for future use")
+            if (parsed.SaveAsTemplate && prescriptions.Any())
+            {
+                var tmplName = !string.IsNullOrWhiteSpace(parsed.TemplateName)
+                    ? parsed.TemplateName
+                    : (!string.IsNullOrWhiteSpace(diagnosisText) ? $"{diagnosisText} Protocol" : $"Rx Template {DateTime.Now:dd-MMM}");
+                await CaseSheetService.SavePrescriptionTemplateAsync(new SavePrescriptionTemplateRequest
+                {
+                    template_name = tmplName,
+                    dcode = currentDoctorDcode ?? activePatient?.DCode ?? 0,
+                    topremarks = adviceText,
+                    items = prescriptions.Select((p, idx) => new CaseSheetPrescriptionItem
+                    {
+                        sno = idx + 1, drug_name = p.drug_name, drug_code = p.drug_code,
+                        dose_unit = p.dose_unit, frequency = p.frequency, days = p.days,
+                        morning = p.morning, afternoon = p.afternoon, evening = p.evening, night = p.night,
+                        after_food = p.after_food, before_food = p.before_food, route = p.route, notes = p.notes
+                    }).ToList()
+                });
+                ToastService.ShowSuccess($"Saved template '{tmplName}' for future use.");
+            }
+
+            // Apply Vitals (explicit values or default normal vitals when doctor says "vitals/it's normal")
+            if (parsed.VitalsNormal || parsed.BpSystolic.HasValue || parsed.BpDiastolic.HasValue || parsed.TemperatureF.HasValue || parsed.WeightKg.HasValue || parsed.Spo2.HasValue || parsed.PulseRate.HasValue || parsed.RespiratoryRate.HasValue)
+            {
+                latestVitals ??= new OPRegistrationModel.PatientVitalsModel
+                {
+                    vital_id = Guid.NewGuid(),
+                    op_id = activePatient?.OpId,
+                    ip_id = activePatient?.IpId,
+                    custid = activePatient?.CustId ?? 0,
+                    dcode = currentDoctorDcode ?? activePatient?.DCode ?? 0
+                };
+
+                if (parsed.VitalsNormal)
+                {
+                    latestVitals.bp_systolic ??= 120;
+                    latestVitals.bp_diastolic ??= 80;
+                    latestVitals.temperature_f ??= 98.6m;
+                    latestVitals.spo2 ??= 98m;
+                    latestVitals.pulse_rate ??= 72;
+                }
+                if (parsed.BpSystolic.HasValue) latestVitals.bp_systolic = parsed.BpSystolic;
+                if (parsed.BpDiastolic.HasValue) latestVitals.bp_diastolic = parsed.BpDiastolic;
+                if (parsed.TemperatureF.HasValue) latestVitals.temperature_f = parsed.TemperatureF;
+                if (parsed.WeightKg.HasValue) latestVitals.weight_kg = parsed.WeightKg;
+                if (parsed.Spo2.HasValue) latestVitals.spo2 = parsed.Spo2;
+                if (parsed.PulseRate.HasValue) latestVitals.pulse_rate = parsed.PulseRate;
+                if (parsed.RespiratoryRate.HasValue) latestVitals.respiratory_rate = parsed.RespiratoryRate;
+
+                await PersistVitalsAsync();
+            }
+
+            if (!string.IsNullOrWhiteSpace(parsed.PastIllness)) pastIllnessText = parsed.PastIllness;
+            if (!string.IsNullOrWhiteSpace(parsed.Allergies)) allergiesText = parsed.Allergies;
+            if (parsed.FollowUpDays.HasValue) followUpDate = DateTime.Today.AddDays(parsed.FollowUpDays.Value);
+
+            var vitalsCount = (parsed.BpSystolic.HasValue ? 1 : 0) + (parsed.TemperatureF.HasValue ? 1 : 0) + (parsed.WeightKg.HasValue ? 1 : 0) + (parsed.Spo2.HasValue ? 1 : 0);
+            ToastService.ShowSuccess($"Voice organized: {vitalsCount} vital(s), {parsed.Prescriptions.Count} medicine(s), {parsed.Investigations.Count} test(s).");
+            AddDoctorNotification("Voice Organized", $"Added {parsed.Prescriptions.Count} medicine(s) and {parsed.Investigations.Count} test(s) for {activePatient?.PatientName}.", "bi-mic-fill", "#16a34a", activePatient);
+
+            if (autoSaveAfterApply)
+            {
+                await SaveCaseSheetAsync(false);
+            }
+        }
+        finally
+        {
+            isProcessingSpeech = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private async Task PersistVitalsAsync()
+    {
+        if (latestVitals == null || activePatient == null) return;
+        if (latestVitals.vital_id == Guid.Empty) latestVitals.vital_id = Guid.NewGuid();
+        latestVitals.op_id ??= activePatient.OpId;
+        latestVitals.ip_id ??= activePatient.IpId;
+        if (latestVitals.custid <= 0) latestVitals.custid = activePatient.CustId;
+        if (latestVitals.dcode <= 0) latestVitals.dcode = currentDoctorDcode ?? activePatient.DCode;
+
+        try
+        {
+            var ok = isVitalsSavedInDb
+                ? await BookingService.UpdateOpVitalsAsync(latestVitals)
+                : await BookingService.SaveOpVitalsAsync(latestVitals);
+
+            if (!ok)
+            {
+                ok = isVitalsSavedInDb
+                    ? await BookingService.SaveOpVitalsAsync(latestVitals)
+                    : await BookingService.UpdateOpVitalsAsync(latestVitals);
+            }
+
+            if (ok) isVitalsSavedInDb = true;
+        }
+        catch { }
+    }
+
+    public void Dispose()
+    {
+        _ = JSRuntime.InvokeVoidAsync("MedicoUi.unregisterConsultationShortcuts");
+        dotNetSpeechRef?.Dispose();
+    }
+}
