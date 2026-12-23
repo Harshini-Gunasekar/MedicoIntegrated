@@ -172,7 +172,12 @@
                             <span>Balance</span><strong>@Money(HospitalBalanceAmount)</strong>
                         </div>
                         <div class="account-summary-unbilled-metric"><span>Unbilled Count</span><strong>@opUnbilledCount</strong></div>
-                        <div class="account-summary-unbilled-metric"><span>Unbilled Amount</span><strong>@Money(opUnbilledAmount)</strong></div>
+                        <div class="pharmacy-summary-detail-trigger account-summary-unbilled-metric" role="button" tabindex="0"
+                             aria-label="View OP unbilled amount details"
+                             @onclick="() => OpenBillAmountDetailsAsync(BillingSection.Op, BillingAmountType.Unbilled)"
+                             @onkeydown="e => OnBillAmountMetricKeyDown(e, BillingSection.Op, BillingAmountType.Unbilled)">
+                            <span>Unbilled Amount</span><strong>@Money(opUnbilledAmount)</strong>
+                        </div>
                     </div>
                     <h3>Collected Amount by paymode</h3>
                     <table class="account-summary-paymode-table">
@@ -259,7 +264,12 @@
                     </div>
                     <div class="account-summary-billing-metrics account-summary-secondary-metrics account-summary-ip-unbilled-metrics">
                         <div class="account-summary-unbilled-metric"><span>Unbilled Count</span><strong>@ipUnbilledCount</strong></div>
-                        <div class="account-summary-unbilled-metric"><span>Unbilled Amount</span><strong>@Money(ipUnbilledAmount)</strong></div>
+                        <div class="pharmacy-summary-detail-trigger account-summary-unbilled-metric" role="button" tabindex="0"
+                             aria-label="View IP unbilled amount details"
+                             @onclick="() => OpenBillAmountDetailsAsync(BillingSection.Ip, BillingAmountType.Unbilled)"
+                             @onkeydown="e => OnBillAmountMetricKeyDown(e, BillingSection.Ip, BillingAmountType.Unbilled)">
+                            <span>Unbilled Amount</span><strong>@Money(ipUnbilledAmount)</strong>
+                        </div>
                     </div>
                     <div class="account-summary-advance-adjustments">
                         <div><span>Advance Deposited</span><strong>@Money(HospitalIpAdvanceDeposited)</strong></div>
@@ -514,7 +524,8 @@
         Net,
         Collected,
         OldDueCollected,
-        Balance
+        Balance,
+        Unbilled
     }
 
     private bool isLoading;
@@ -1645,6 +1656,7 @@
             BillingAmountType.Collected => "Collected Amount",
             BillingAmountType.OldDueCollected => "Old Due Collected",
             BillingAmountType.Balance => "Balance",
+            BillingAmountType.Unbilled => "Unbilled Amount",
             _ => "Amount"
         };
         pharmacyDetailsTitle = $"{sectionLabel} {amountLabel} Details";
@@ -1657,6 +1669,14 @@
 
         try
         {
+            if (amountType == BillingAmountType.Unbilled)
+            {
+                pharmacyDetailsRows = (await LoadUnbilledDetailsAsync(section))
+                    .OrderByDescending(row => row.Date)
+                    .ToList();
+                return;
+            }
+
             var oldDueRows = amountType is BillingAmountType.OldDueCollected or BillingAmountType.Collected
                 ? await LoadOldDueDetailsAsync(section)
                 : new List<PharmacySummaryDetailRow>();
@@ -1757,6 +1777,462 @@
                 NormalizeDueBillNo(row.paymode))))
             .Select(CreateDueHistoryDetailRow)
             .ToList();
+    }
+
+    private async Task<List<PharmacySummaryDetailRow>> LoadUnbilledDetailsAsync(BillingSection section)
+    {
+        var dept = section == BillingSection.Ip ? "IP" : "OP";
+        var queryParams = new List<string>
+        {
+            $"fromdate={fromDate:yyyy-MM-dd}",
+            $"todate={toDate:yyyy-MM-dd}",
+            $"dept={Uri.EscapeDataString(dept)}"
+        };
+        if (selectedBhCode > 0)
+        {
+            queryParams.Add($"bhcode={selectedBhCode}");
+        }
+        if (selectedCntCode > 0)
+        {
+            queryParams.Add($"cntcode={selectedCntCode}");
+        }
+
+        var client = ClientFactory.CreateClient("DoctorApi");
+        client.DefaultRequestHeaders.Remove("tenantcode");
+        client.DefaultRequestHeaders.Remove("tenant_code");
+        client.DefaultRequestHeaders.Remove("tenant-code");
+        if (!string.IsNullOrWhiteSpace(DefaultTenant))
+        {
+            client.DefaultRequestHeaders.TryAddWithoutValidation("tenantcode", DefaultTenant);
+            client.DefaultRequestHeaders.TryAddWithoutValidation("tenant_code", DefaultTenant);
+            client.DefaultRequestHeaders.TryAddWithoutValidation("tenant-code", DefaultTenant);
+        }
+        if (!string.IsNullOrWhiteSpace(AuthToken))
+        {
+            client.DefaultRequestHeaders.Authorization =
+                new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", AuthToken);
+        }
+
+        var url = $"api/UnbilledCharges/op-ip-split?{string.Join("&", queryParams)}";
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var response = await client.GetAsync(url, timeout.Token);
+        if (!response.IsSuccessStatusCode)
+        {
+            throw new HttpRequestException($"Unbilled details could not be loaded (HTTP {(int)response.StatusCode}).");
+        }
+
+        var json = await response.Content.ReadAsStringAsync(timeout.Token);
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return new List<PharmacySummaryDetailRow>();
+        }
+
+        using var document = JsonDocument.Parse(json);
+        var root = document.RootElement;
+        if (FindJsonProperty(root, "success") is { ValueKind: JsonValueKind.False })
+        {
+            var errMsg = GetFirstJsonString(root, "message", "error");
+            throw new InvalidOperationException(string.IsNullOrWhiteSpace(errMsg)
+                ? "OP/IP unbilled details could not be loaded."
+                : errMsg);
+        }
+
+        var itemNodes = CollectUnbilledItems(root, dept);
+        if (itemNodes.Count == 0)
+        {
+            return new List<PharmacySummaryDetailRow>();
+        }
+
+        var parsedItems = new List<(DateTime? Date, string? OpVisitId, Guid? IpId, string? FallbackRef, decimal? CustId, string? InlinePatient, string Status, decimal Amount)>();
+        var custIdsToResolve = new HashSet<decimal>();
+        var needOpNoLookup = false;
+        var needIpNoLookup = false;
+
+        foreach (var item in itemNodes)
+        {
+            var itemDept = GetFirstJsonString(item, "dept", "department", "department_name");
+            if (!string.IsNullOrWhiteSpace(itemDept))
+            {
+                if (section == BillingSection.Ip && !IsIpCategory(itemDept)) continue;
+                if (section == BillingSection.Op && !IsOpCategory(itemDept)) continue;
+            }
+
+            var amount = GetFirstJsonDecimal(item, "net_amount", "netamount", "unbilled_amount", "amount", "total_amount", "totalamount", "gross_amount", "rate") ?? 0m;
+            if (amount == 0m) continue;
+
+            var date = GetFirstJsonDateTime(item, "chargedate", "charge_date", "entered_date", "entereddate", "entrydate", "visit_date", "admitdate", "bill_date", "created_at", "date");
+            var inlineRef = GetFirstJsonString(item, "op_no", "ip_no", "opvisitno", "visit_no", "bill_no", "receipt_no", "reference");
+            var opVisitId = GetFirstJsonString(item, "opvisitid", "op_id");
+            Guid? ipId = Guid.TryParse(GetFirstJsonString(item, "ip_id", "ipid"), out var parsedIp) && parsedIp != Guid.Empty
+                ? parsedIp
+                : null;
+            var fallbackRef = !string.IsNullOrWhiteSpace(inlineRef)
+                ? inlineRef
+                : (GetFirstJsonString(item, "unbilledid", "entryid") ?? "-");
+
+            var inlinePatient = GetFirstJsonString(item, "patient_name", "patientname", "custname", "patient", "name");
+            var custId = GetFirstJsonDecimal(item, "custid", "cust_id");
+            if (string.IsNullOrWhiteSpace(inlinePatient) && custId is > 0 && !unbilledPatientNamesById.ContainsKey(custId.Value))
+            {
+                custIdsToResolve.Add(custId.Value);
+            }
+
+            if (string.IsNullOrWhiteSpace(inlineRef))
+            {
+                if (!string.IsNullOrWhiteSpace(opVisitId)) needOpNoLookup = true;
+                if (ipId.HasValue) needIpNoLookup = true;
+            }
+
+            var status = GetFirstJsonString(item, "particulars", "service_name", "servicename", "item_name", "itemname", "entrytype", "status")
+                         ?? "Unbilled";
+
+            parsedItems.Add((date, opVisitId, ipId, fallbackRef, custId, inlinePatient, status, amount));
+        }
+
+        if (parsedItems.Count == 0)
+        {
+            return new List<PharmacySummaryDetailRow>();
+        }
+
+        var lookupTasks = new List<Task>();
+        foreach (var cid in custIdsToResolve)
+        {
+            lookupTasks.Add(ResolveUnbilledCustomerNameAsync(cid));
+        }
+        if (needOpNoLookup)
+        {
+            lookupTasks.Add(ResolveUnbilledOpNumbersAsync());
+        }
+        if (needIpNoLookup)
+        {
+            lookupTasks.Add(ResolveUnbilledIpNumbersAsync());
+        }
+        if (lookupTasks.Count > 0)
+        {
+            await Task.WhenAll(lookupTasks);
+        }
+
+        var rows = new List<PharmacySummaryDetailRow>(parsedItems.Count);
+        foreach (var entry in parsedItems)
+        {
+            var resolvedRef = entry.FallbackRef;
+            if (!string.IsNullOrWhiteSpace(entry.OpVisitId) &&
+                Guid.TryParse(entry.OpVisitId, out var opGuid) &&
+                unbilledOpNoById.TryGetValue(opGuid, out var opNo) &&
+                !string.IsNullOrWhiteSpace(opNo))
+            {
+                resolvedRef = opNo;
+            }
+            else if (entry.IpId.HasValue &&
+                     unbilledIpNoById.TryGetValue(entry.IpId.Value, out var ipNo) &&
+                     !string.IsNullOrWhiteSpace(ipNo))
+            {
+                resolvedRef = ipNo;
+            }
+
+            var resolvedPatient = entry.InlinePatient;
+            if (string.IsNullOrWhiteSpace(resolvedPatient) && entry.CustId is > 0)
+            {
+                resolvedPatient = unbilledPatientNamesById.TryGetValue(entry.CustId.Value, out var cachedName) && !string.IsNullOrWhiteSpace(cachedName)
+                    ? cachedName
+                    : $"ID: {entry.CustId.Value:0.##}";
+            }
+
+            rows.Add(new PharmacySummaryDetailRow
+            {
+                Date = entry.Date,
+                Reference = resolvedRef,
+                Patient = resolvedPatient,
+                PaymentOrStatus = entry.Status,
+                Amount = entry.Amount
+            });
+        }
+
+        return rows;
+    }
+
+    private readonly Dictionary<decimal, string> unbilledPatientNamesById = new();
+    private readonly Dictionary<Guid, string> unbilledOpNoById = new();
+    private readonly Dictionary<Guid, string> unbilledIpNoById = new();
+
+    private HttpClient CreateAuthorizedDoctorApiClient()
+    {
+        var apiClient = ClientFactory.CreateClient("DoctorApi");
+        apiClient.DefaultRequestHeaders.Remove("tenantcode");
+        apiClient.DefaultRequestHeaders.Remove("tenant_code");
+        apiClient.DefaultRequestHeaders.Remove("tenant-code");
+        if (!string.IsNullOrWhiteSpace(DefaultTenant))
+        {
+            apiClient.DefaultRequestHeaders.TryAddWithoutValidation("tenantcode", DefaultTenant);
+            apiClient.DefaultRequestHeaders.TryAddWithoutValidation("tenant_code", DefaultTenant);
+            apiClient.DefaultRequestHeaders.TryAddWithoutValidation("tenant-code", DefaultTenant);
+        }
+        if (!string.IsNullOrWhiteSpace(AuthToken))
+        {
+            apiClient.DefaultRequestHeaders.Authorization =
+                new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", AuthToken);
+        }
+        return apiClient;
+    }
+
+    private async Task ResolveUnbilledCustomerNameAsync(decimal custId)
+    {
+        try
+        {
+            var idStr = custId.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+            var labClient = ClientFactory.CreateClient("LabCareUrl");
+            labClient.DefaultRequestHeaders.Remove("tenantcode");
+            labClient.DefaultRequestHeaders.Remove("tenant_code");
+            if (!string.IsNullOrWhiteSpace(DefaultTenant))
+            {
+                labClient.DefaultRequestHeaders.TryAddWithoutValidation("tenantcode", DefaultTenant);
+                labClient.DefaultRequestHeaders.TryAddWithoutValidation("tenant_code", DefaultTenant);
+            }
+
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            using var resp = await labClient.GetAsync($"api/Customer/get?custid={Uri.EscapeDataString(idStr)}", cts.Token);
+            if (resp.IsSuccessStatusCode)
+            {
+                var name = ExtractCustomerDisplayName(await resp.Content.ReadAsStringAsync(cts.Token), custId);
+                if (!string.IsNullOrWhiteSpace(name))
+                {
+                    unbilledPatientNamesById[custId] = name;
+                    return;
+                }
+            }
+
+            using var searchResp = await labClient.GetAsync($"api/Customer/search?key={Uri.EscapeDataString(idStr)}", cts.Token);
+            if (searchResp.IsSuccessStatusCode)
+            {
+                var name = ExtractCustomerDisplayName(await searchResp.Content.ReadAsStringAsync(cts.Token), custId);
+                if (!string.IsNullOrWhiteSpace(name))
+                {
+                    unbilledPatientNamesById[custId] = name;
+                }
+            }
+        }
+        catch { }
+    }
+
+    private static string? ExtractCustomerDisplayName(string rawJson, decimal custId)
+    {
+        if (string.IsNullOrWhiteSpace(rawJson)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(rawJson);
+            var target = FindJsonProperty(doc.RootElement, "data") ?? doc.RootElement;
+            if (target.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in target.EnumerateArray())
+                {
+                    var cid = GetFirstJsonDecimal(item, "custid", "cust_id");
+                    if (cid == custId)
+                    {
+                        var n = GetFirstJsonString(item, "namewithinitials", "patient_name", "name");
+                        if (!string.IsNullOrWhiteSpace(n)) return n;
+                    }
+                }
+                foreach (var item in target.EnumerateArray())
+                {
+                    var n = GetFirstJsonString(item, "namewithinitials", "patient_name", "name");
+                    if (!string.IsNullOrWhiteSpace(n)) return n;
+                }
+            }
+            else if (target.ValueKind == JsonValueKind.Object)
+            {
+                return GetFirstJsonString(target, "namewithinitials", "patient_name", "name");
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    private async Task ResolveUnbilledOpNumbersAsync()
+    {
+        try
+        {
+            var apiClient = CreateAuthorizedDoctorApiClient();
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            using var resp = await apiClient.GetAsync($"api/OpRegistration/all?from_date={fromDate:yyyy-MM-dd}&to_date={toDate:yyyy-MM-dd}", cts.Token);
+            if (!resp.IsSuccessStatusCode) return;
+
+            var rawJson = await resp.Content.ReadAsStringAsync(cts.Token);
+            if (string.IsNullOrWhiteSpace(rawJson)) return;
+            using var doc = JsonDocument.Parse(rawJson);
+            var target = FindJsonProperty(doc.RootElement, "data") ?? doc.RootElement;
+            if (target.ValueKind != JsonValueKind.Array) return;
+
+            foreach (var item in target.EnumerateArray())
+            {
+                if (Guid.TryParse(GetFirstJsonString(item, "op_id"), out var opId) && opId != Guid.Empty)
+                {
+                    var opNo = GetFirstJsonString(item, "op_no");
+                    if (!string.IsNullOrWhiteSpace(opNo)) unbilledOpNoById[opId] = opNo;
+
+                    var cid = GetFirstJsonDecimal(item, "custid");
+                    var pname = GetFirstJsonString(item, "patient_name", "namewithinitials", "name");
+                    if (cid is > 0 && !string.IsNullOrWhiteSpace(pname) && !unbilledPatientNamesById.ContainsKey(cid.Value))
+                    {
+                        unbilledPatientNamesById[cid.Value] = pname;
+                    }
+                }
+            }
+        }
+        catch { }
+    }
+
+    private async Task ResolveUnbilledIpNumbersAsync()
+    {
+        try
+        {
+            var apiClient = CreateAuthorizedDoctorApiClient();
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            using var resp = await apiClient.GetAsync("api/IpRegistration/get", cts.Token);
+            if (!resp.IsSuccessStatusCode) return;
+
+            var rawJson = await resp.Content.ReadAsStringAsync(cts.Token);
+            if (string.IsNullOrWhiteSpace(rawJson)) return;
+            using var doc = JsonDocument.Parse(rawJson);
+            var target = FindJsonProperty(doc.RootElement, "data") ?? doc.RootElement;
+            if (target.ValueKind != JsonValueKind.Array) return;
+
+            foreach (var item in target.EnumerateArray())
+            {
+                if (Guid.TryParse(GetFirstJsonString(item, "ip_id"), out var ipId) && ipId != Guid.Empty)
+                {
+                    var ipNo = GetFirstJsonString(item, "ip_no");
+                    if (!string.IsNullOrWhiteSpace(ipNo)) unbilledIpNoById[ipId] = ipNo;
+
+                    var cid = GetFirstJsonDecimal(item, "custid");
+                    var pname = GetFirstJsonString(item, "patient_name", "namewithinitials", "name");
+                    if (cid is > 0 && !string.IsNullOrWhiteSpace(pname) && !unbilledPatientNamesById.ContainsKey(cid.Value))
+                    {
+                        unbilledPatientNamesById[cid.Value] = pname;
+                    }
+                }
+            }
+        }
+        catch { }
+    }
+
+    private static List<JsonElement> CollectUnbilledItems(JsonElement root, string dept)
+    {
+        var collected = new List<JsonElement>();
+        if (root.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var el in root.EnumerateArray())
+            {
+                if (el.ValueKind == JsonValueKind.Object) collected.Add(el.Clone());
+            }
+            return collected;
+        }
+
+        var deptKey = string.Equals(dept, "IP", StringComparison.OrdinalIgnoreCase) ? "ip" : "op";
+        var searchRoot = FindJsonProperty(root, "data") is { ValueKind: JsonValueKind.Object } dataObj
+            ? dataObj
+            : root;
+
+        var deptNode = FindJsonProperty(searchRoot, deptKey);
+        if (deptNode.HasValue)
+        {
+            CollectItemsFromContainer(deptNode.Value, collected);
+        }
+
+        if (collected.Count == 0)
+        {
+            CollectItemsFromContainer(searchRoot, collected);
+        }
+
+        return collected;
+    }
+
+    private static void CollectItemsFromContainer(JsonElement container, List<JsonElement> collected)
+    {
+        if (container.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var el in container.EnumerateArray())
+            {
+                if (el.ValueKind == JsonValueKind.Object) collected.Add(el.Clone());
+            }
+            return;
+        }
+
+        if (container.ValueKind != JsonValueKind.Object) return;
+
+        if (FindJsonProperty(container, "departments") is { ValueKind: JsonValueKind.Array } departments)
+        {
+            foreach (var deptEntry in departments.EnumerateArray())
+            {
+                if (FindJsonProperty(deptEntry, "items") is { ValueKind: JsonValueKind.Array } deptItems)
+                {
+                    foreach (var item in deptItems.EnumerateArray())
+                    {
+                        if (item.ValueKind == JsonValueKind.Object) collected.Add(item.Clone());
+                    }
+                }
+            }
+        }
+
+        if (FindJsonProperty(container, "items") is { ValueKind: JsonValueKind.Array } directItems)
+        {
+            foreach (var item in directItems.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.Object) collected.Add(item.Clone());
+            }
+        }
+    }
+
+    private static string? GetFirstJsonString(JsonElement element, params string[] propertyNames)
+    {
+        foreach (var name in propertyNames)
+        {
+            var prop = FindJsonProperty(element, name);
+            if (!prop.HasValue) continue;
+            if (prop.Value.ValueKind == JsonValueKind.String)
+            {
+                var val = prop.Value.GetString();
+                if (!string.IsNullOrWhiteSpace(val)) return val.Trim();
+            }
+            else if (prop.Value.ValueKind == JsonValueKind.Number)
+            {
+                return prop.Value.GetRawText();
+            }
+        }
+        return null;
+    }
+
+    private static decimal? GetFirstJsonDecimal(JsonElement element, params string[] propertyNames)
+    {
+        foreach (var name in propertyNames)
+        {
+            var prop = FindJsonProperty(element, name);
+            if (!prop.HasValue) continue;
+            if (prop.Value.ValueKind == JsonValueKind.Number && prop.Value.TryGetDecimal(out var decVal))
+            {
+                return decVal;
+            }
+            if (prop.Value.ValueKind == JsonValueKind.String &&
+                decimal.TryParse(prop.Value.GetString(), System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var parsed))
+            {
+                return parsed;
+            }
+        }
+        return null;
+    }
+
+    private static DateTime? GetFirstJsonDateTime(JsonElement element, params string[] propertyNames)
+    {
+        foreach (var name in propertyNames)
+        {
+            var prop = FindJsonProperty(element, name);
+            if (!prop.HasValue) continue;
+            if (prop.Value.ValueKind == JsonValueKind.String &&
+                DateTime.TryParse(prop.Value.GetString(), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out var dt))
+            {
+                return dt;
+            }
+        }
+        return null;
     }
 
     private static string NormalizeDueBillNo(string? billNo) =>
