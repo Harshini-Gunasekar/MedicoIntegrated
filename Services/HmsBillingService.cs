@@ -7,28 +7,54 @@ using System.Threading.Tasks;
 using Booking.Models;
 using Booking.Helpers;
 using Medico_Backend.Model;
+using Microsoft.AspNetCore.Components.Server.ProtectedBrowserStorage;
 using SharedComponents.Rcl.Services;
 
 namespace Booking.Services
 {
     public class HmsBillingService
     {
+        private sealed class CachedCounterTimingEntry
+        {
+            public string? TenantCode { get; set; }
+            public string SessionDate { get; set; } = "";
+            public List<CounterTimingDto> UnclosedShifts { get; set; } = new();
+        }
+
         private readonly HttpClient _http;
         private readonly IHttpClientFactory? _clientFactory;
         private readonly TenantSessionState? _session;
         private readonly LabSettingService? _labSettingService;
         private readonly ToastService? _toastService;
+        private readonly ProtectedLocalStorage? _sessionStorage;
+        private List<CounterTimingDto>? _cachedRawUnclosedCounters = null;
+        private string? _cachedRawTenantCode = null;
+        private string? _cachedRawSessionDate = null;
         private static List<CounterTimingDto>? _lastKnownActiveShifts = null;
         private static DateTime _lastShiftFetchTime = DateTime.MinValue;
         private static DateTime _lastNetworkWarningTime = DateTime.MinValue;
 
-        public HmsBillingService(HttpClient http, IHttpClientFactory? clientFactory = null, TenantSessionState? session = null, LabSettingService? labSettingService = null, ToastService? toastService = null)
+        public HmsBillingService(HttpClient http, IHttpClientFactory? clientFactory = null, TenantSessionState? session = null, LabSettingService? labSettingService = null, ToastService? toastService = null, ProtectedLocalStorage? sessionStorage = null)
         {
             _http = http;
             _clientFactory = clientFactory;
             _session = session;
             _labSettingService = labSettingService;
             _toastService = toastService;
+            _sessionStorage = sessionStorage;
+        }
+
+        public async Task ClearCounterCacheAsync()
+        {
+            _cachedRawUnclosedCounters = null;
+            _cachedRawTenantCode = null;
+            _cachedRawSessionDate = null;
+            _lastKnownActiveShifts = null;
+            _lastShiftFetchTime = DateTime.MinValue;
+            if (_sessionStorage != null)
+            {
+                try { await _sessionStorage.DeleteAsync("CachedCounterTiming"); } catch { }
+            }
         }
 
         private HttpClient GetClient(string? tenantCode = null)
@@ -379,12 +405,20 @@ namespace Booking.Services
             return false;
         }
 
+        private static string BuildCounterTimingGetEndpoint(string? dateStr = null)
+        {
+            var effectiveDate = string.IsNullOrWhiteSpace(dateStr)
+                ? DateTime.UtcNow.ToIndianTime().ToString("yyyy-MM-dd")
+                : dateStr;
+            return $"api/CounterTiming/get?from_date={effectiveDate}&to_date={effectiveDate}";
+        }
+
         public async Task<List<CounterTimingDto>> GetAllRawUnclosedCountersAsync()
         {
             try
             {
                 var client = GetClient();
-                var rawJson = await client.GetStringAsync("api/CounterTiming/get");
+                var rawJson = await client.GetStringAsync(BuildCounterTimingGetEndpoint());
                 if (!string.IsNullOrWhiteSpace(rawJson))
                 {
                     using var doc = System.Text.Json.JsonDocument.Parse(rawJson);
@@ -423,7 +457,7 @@ namespace Booking.Services
                 var effectiveToDate = todate ?? DateTime.UtcNow;
 
                 // 1. Fetch raw counter record to preserve metadata
-                var rawJson = await client.GetStringAsync("api/CounterTiming/get");
+                var rawJson = await client.GetStringAsync(BuildCounterTimingGetEndpoint());
                 if (!string.IsNullOrWhiteSpace(rawJson))
                 {
                     using var doc = System.Text.Json.JsonDocument.Parse(rawJson);
@@ -469,6 +503,7 @@ namespace Booking.Services
                         if (updateResp.IsSuccessStatusCode)
                         {
                             Console.WriteLine($"[ForceCloseCounterShiftAsync] Successfully closed shift {cnttid} via api/CounterTiming/update (todate={effectiveToDate:o})");
+                            await ClearCounterCacheAsync();
                             return true;
                         }
                     }
@@ -479,6 +514,7 @@ namespace Booking.Services
                 if (delResp.IsSuccessStatusCode)
                 {
                     Console.WriteLine($"[ForceCloseCounterShiftAsync] Successfully freed counter for shift {cnttid} via api/CounterTiming/delete");
+                    await ClearCounterCacheAsync();
                     return true;
                 }
             }
@@ -495,6 +531,10 @@ namespace Booking.Services
             {
                 var client = GetClient();
                 var delResp = await client.GetAsync($"api/CounterTiming/delete?cnttid={cnttid}");
+                if (delResp.IsSuccessStatusCode)
+                {
+                    await ClearCounterCacheAsync();
+                }
                 return delResp.IsSuccessStatusCode;
             }
             catch (Exception ex)
@@ -597,6 +637,10 @@ namespace Booking.Services
                         var retryRaw = await retryResponse.Content.ReadAsStringAsync();
                         Console.WriteLine("--- OPEN SHIFT RETRY API RESPONSE ---");
                         Console.WriteLine(retryRaw);
+                        if (retryResponse.IsSuccessStatusCode)
+                        {
+                            await ClearCounterCacheAsync();
+                        }
                         return retryRaw;
                     }
                     catch (Exception ex)
@@ -605,6 +649,10 @@ namespace Booking.Services
                     }
                 }
 
+                if (response.IsSuccessStatusCode)
+                {
+                    await ClearCounterCacheAsync();
+                }
                 return rawResponse;
             }
             catch (Exception ex)
@@ -651,6 +699,7 @@ namespace Booking.Services
 
                 if (response.IsSuccessStatusCode)
                 {
+                    await ClearCounterCacheAsync();
                     return rawResponse;
                 }
 
@@ -737,6 +786,12 @@ namespace Booking.Services
             }
         }
 
+        public async Task<BackendSaveResult> CreateBillNoConfigWithResultAsync(BillNoConfig model)
+        {
+            using var response = await GetClient().PostAsJsonAsync("api/HmsBilling/billno/create", model);
+            return await BackendSaveResult.FromResponseAsync(response);
+        }
+
         public async Task<string> UpdateBillNoConfigAsync(BillNoConfig model)
         {
             try
@@ -750,6 +805,12 @@ namespace Booking.Services
                 Console.WriteLine($"Error updating bill no config: {ex.Message}");
                 return $"Error|{ex.Message}";
             }
+        }
+
+        public async Task<BackendSaveResult> UpdateBillNoConfigWithResultAsync(BillNoConfig model)
+        {
+            using var response = await GetClient().PostAsJsonAsync("api/HmsBilling/billno/update", model);
+            return await BackendSaveResult.FromResponseAsync(response);
         }
 
         public async Task<string> DeleteBillNoConfigAsync(int bncode, int usercode)
@@ -771,13 +832,67 @@ namespace Booking.Services
             }
         }
 
-        public async Task<List<CounterTimingDto>> GetOpenCountersAsync(bool returnAllUnclosed = false, string? tenantCode = null)
+        public async Task<List<CounterTimingDto>> GetOpenCountersAsync(bool returnAllUnclosed = false, string? tenantCode = null, bool forceRefresh = false)
         {
             bool requestFailed = false;
             bool networkConnectionErrorOccurred = false;
             try
             {
                 var effectiveTenant = !string.IsNullOrWhiteSpace(tenantCode) ? tenantCode : _session?.TenantCode;
+                var todayIstStr = DateTime.UtcNow.ToIndianTime().ToString("yyyy-MM-dd");
+
+                List<CounterTimingDto>? cachedUnclosed = null;
+                if (!forceRefresh)
+                {
+                    if (_cachedRawUnclosedCounters != null &&
+                        string.Equals(_cachedRawTenantCode, effectiveTenant, StringComparison.OrdinalIgnoreCase) &&
+                        _cachedRawSessionDate == todayIstStr)
+                    {
+                        cachedUnclosed = _cachedRawUnclosedCounters;
+                    }
+                    else if (_sessionStorage != null)
+                    {
+                        try
+                        {
+                            var stored = await _sessionStorage.GetAsync<CachedCounterTimingEntry>("CachedCounterTiming");
+                            if (stored.Success && stored.Value?.UnclosedShifts != null &&
+                                string.Equals(stored.Value.TenantCode, effectiveTenant, StringComparison.OrdinalIgnoreCase) &&
+                                stored.Value.SessionDate == todayIstStr)
+                            {
+                                cachedUnclosed = stored.Value.UnclosedShifts;
+                                _cachedRawUnclosedCounters = cachedUnclosed;
+                                _cachedRawTenantCode = effectiveTenant;
+                                _cachedRawSessionDate = todayIstStr;
+                            }
+                        }
+                        catch { }
+                    }
+                }
+
+                if (cachedUnclosed != null)
+                {
+                    if (returnAllUnclosed)
+                    {
+                        return cachedUnclosed;
+                    }
+
+                    LabSettingModel? cachedSetting = await GetLabSettingInternalAsync();
+                    var cachedNowUtc = DateTime.UtcNow;
+                    var cachedNowIndian = cachedNowUtc.ToIndianTime();
+                    var filteredActive = new List<CounterTimingDto>();
+                    foreach (var shift in cachedUnclosed)
+                    {
+                        if (!IsShiftExpired(shift, cachedSetting, cachedNowIndian, cachedNowUtc))
+                        {
+                            filteredActive.Add(shift);
+                        }
+                    }
+
+                    _lastKnownActiveShifts = filteredActive;
+                    _lastShiftFetchTime = DateTime.UtcNow;
+                    return filteredActive;
+                }
+
                 var client = GetClient(effectiveTenant);
 
                 List<CounterTimingDto>? rawCounters = null;
@@ -785,7 +900,7 @@ namespace Booking.Services
 
                 try
                 {
-                    var response = await client.GetAsync("api/CounterTiming/get");
+                    var response = await client.GetAsync(BuildCounterTimingGetEndpoint(todayIstStr));
                     if (response.IsSuccessStatusCode)
                     {
                         var rawJson = await response.Content.ReadAsStringAsync();
@@ -829,9 +944,31 @@ namespace Booking.Services
                     return new List<CounterTimingDto>();
                 }
 
-                if (rawCounters != null && rawCounters.Any())
+                if (rawCounters != null)
                 {
                     var unclosedShifts = rawCounters.Where(s => s.todate == null).ToList();
+
+                    _cachedRawUnclosedCounters = unclosedShifts;
+                    _cachedRawTenantCode = effectiveTenant;
+                    _cachedRawSessionDate = todayIstStr;
+                    if (_sessionStorage != null)
+                    {
+                        try
+                        {
+                            await _sessionStorage.SetAsync("CachedCounterTiming", new CachedCounterTimingEntry
+                            {
+                                TenantCode = effectiveTenant,
+                                SessionDate = todayIstStr,
+                                UnclosedShifts = unclosedShifts
+                            });
+                        }
+                        catch { }
+                    }
+
+                    if (returnAllUnclosed)
+                    {
+                        return unclosedShifts;
+                    }
 
                     LabSettingModel? labSetting = await GetLabSettingInternalAsync();
 

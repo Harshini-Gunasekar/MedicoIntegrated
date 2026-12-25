@@ -1,4 +1,5 @@
 using System.Net.Http.Json;
+using System.Text.Json;
 using Booking.Models;
 
 namespace Booking.Services
@@ -27,14 +28,29 @@ namespace Booking.Services
 
         public async Task<bool> InsertPaymodeMasterAsync(PaymodeMasterModel paymode)
         {
-            var response = await _http.PostAsJsonAsync("api/PaymodeMaster/insert", paymode);
-            return response.IsSuccessStatusCode;
+            return (await InsertPaymodeMasterWithResultAsync(paymode)).Success;
+        }
+
+        public async Task<BackendSaveResult> InsertPaymodeMasterWithResultAsync(PaymodeMasterModel paymode)
+        {
+            var payloadJson = JsonSerializer.Serialize(
+                paymode,
+                new JsonSerializerOptions(JsonSerializerDefaults.Web) { WriteIndented = true });
+            Console.WriteLine($"[PaymodeMaster] Insert payload:{Environment.NewLine}{payloadJson}");
+
+            using var response = await _http.PostAsJsonAsync("api/PaymodeMaster/insert", paymode);
+            return await BackendSaveResult.FromResponseAsync(response);
         }
 
         public async Task<bool> UpdatePaymodeMasterAsync(PaymodeMasterModel paymode)
         {
-            var response = await _http.PostAsJsonAsync("api/PaymodeMaster/update", paymode);
-            return response.IsSuccessStatusCode;
+            return (await UpdatePaymodeMasterWithResultAsync(paymode)).Success;
+        }
+
+        public async Task<BackendSaveResult> UpdatePaymodeMasterWithResultAsync(PaymodeMasterModel paymode)
+        {
+            using var response = await _http.PostAsJsonAsync("api/PaymodeMaster/update", paymode);
+            return await BackendSaveResult.FromResponseAsync(response);
         }
 
         public async Task<bool> DeletePaymodeMasterAsync(decimal pmcode)

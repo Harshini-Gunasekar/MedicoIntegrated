@@ -27,14 +27,24 @@ namespace Booking.Services
 
         public async Task<bool> InsertReimbursementCompanyAsync(ReimbursementCompanyMasterModel company)
         {
-            var response = await _http.PostAsJsonAsync("api/ReimbursementCompanyMaster/insert", company);
-            return response.IsSuccessStatusCode;
+            return (await InsertReimbursementCompanyWithResultAsync(company)).Success;
         }
 
         public async Task<bool> UpdateReimbursementCompanyAsync(ReimbursementCompanyMasterModel company)
         {
-            var response = await _http.PostAsJsonAsync("api/ReimbursementCompanyMaster/update", company);
-            return response.IsSuccessStatusCode;
+            return (await UpdateReimbursementCompanyWithResultAsync(company)).Success;
+        }
+
+        public async Task<BackendSaveResult> InsertReimbursementCompanyWithResultAsync(ReimbursementCompanyMasterModel company)
+        {
+            using var response = await _http.PostAsJsonAsync("api/ReimbursementCompanyMaster/insert", company);
+            return await BackendSaveResult.FromResponseAsync(response);
+        }
+
+        public async Task<BackendSaveResult> UpdateReimbursementCompanyWithResultAsync(ReimbursementCompanyMasterModel company)
+        {
+            using var response = await _http.PostAsJsonAsync("api/ReimbursementCompanyMaster/update", company);
+            return await BackendSaveResult.FromResponseAsync(response);
         }
 
         public async Task<bool> DeleteReimbursementCompanyAsync(decimal ricode)

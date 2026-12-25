@@ -5,14 +5,23 @@ using System.Net.Http;
 using System.Net.Http.Json;
 using System.Threading.Tasks;
 using Booking.Models;
+using Microsoft.AspNetCore.Components.Server.ProtectedBrowserStorage;
 using SharedComponents.Rcl.Services;
 
 namespace Booking.Services
 {
     public class LabSettingService
     {
+        private sealed class CachedLabSettingEntry
+        {
+            public string? TenantCode { get; set; }
+            public int? BhCode { get; set; }
+            public LabSettingModel? Setting { get; set; }
+        }
+
         private readonly HttpClient _http;
         private readonly TenantSessionState? _session;
+        private readonly ProtectedLocalStorage? _sessionStorage;
         private LabSettingModel? _cachedSetting = null;
         private string? _cachedTenantCode = null;
         private int? _cachedBhCode = null;
@@ -26,11 +35,15 @@ namespace Booking.Services
         public static bool? EnableComboRegistrationCache { get; set; }
         public static bool? AutoRouteBillingAfterRegisterCache { get; set; }
 
-        public LabSettingService(HttpClient http, TenantSessionState? session = null)
+        public LabSettingService(HttpClient http, TenantSessionState? session = null, ProtectedLocalStorage? sessionStorage = null)
         {
             _http = http;
             _session = session;
+            _sessionStorage = sessionStorage;
         }
+
+        private static string GetStorageKey(int? bhCode) =>
+            bhCode.HasValue && bhCode.Value > 0 ? $"CachedLabSetting_{bhCode.Value}" : "CachedLabSetting_default";
 
         private static bool? ParseFlexibleSettingBoolean(string? value)
         {
@@ -49,9 +62,21 @@ namespace Booking.Services
 
         public void ClearCache()
         {
+            var prevBh = _cachedBhCode;
             _cachedSetting = null;
             _cachedTenantCode = null;
             _cachedBhCode = null;
+            if (_sessionStorage != null)
+            {
+                _ = Task.Run(async () =>
+                {
+                    try { await _sessionStorage.DeleteAsync("CachedLabSetting_default"); } catch { }
+                    if (prevBh.HasValue && prevBh.Value > 0)
+                    {
+                        try { await _sessionStorage.DeleteAsync(GetStorageKey(prevBh)); } catch { }
+                    }
+                });
+            }
             try { OnSettingsChanged?.Invoke(); } catch { }
         }
 
@@ -61,9 +86,28 @@ namespace Booking.Services
             bool throwOnError = false)
         {
             var currentTenant = _session?.TenantCode;
-            if (!forceRefresh && _cachedSetting != null && _cachedTenantCode == currentTenant && _cachedBhCode == bhCode)
+            var normalizedBh = bhCode.HasValue && bhCode.Value > 0 ? bhCode : null;
+            if (!forceRefresh && _cachedSetting != null && _cachedTenantCode == currentTenant && _cachedBhCode == normalizedBh)
             {
                 return _cachedSetting;
+            }
+
+            if (!forceRefresh && _sessionStorage != null)
+            {
+                try
+                {
+                    var stored = await _sessionStorage.GetAsync<CachedLabSettingEntry>(GetStorageKey(normalizedBh));
+                    if (stored.Success && stored.Value?.Setting != null &&
+                        string.Equals(stored.Value.TenantCode, currentTenant, StringComparison.OrdinalIgnoreCase) &&
+                        stored.Value.BhCode == normalizedBh)
+                    {
+                        _cachedSetting = stored.Value.Setting;
+                        _cachedTenantCode = currentTenant;
+                        _cachedBhCode = normalizedBh;
+                        return _cachedSetting;
+                    }
+                }
+                catch { }
             }
 
             try
@@ -156,7 +200,20 @@ namespace Booking.Services
 
                 _cachedSetting = setting;
                 _cachedTenantCode = currentTenant;
-                _cachedBhCode = bhCode;
+                _cachedBhCode = normalizedBh;
+                if (_sessionStorage != null)
+                {
+                    try
+                    {
+                        await _sessionStorage.SetAsync(GetStorageKey(normalizedBh), new CachedLabSettingEntry
+                        {
+                            TenantCode = currentTenant,
+                            BhCode = normalizedBh,
+                            Setting = setting
+                        });
+                    }
+                    catch { }
+                }
                 return setting;
             }
             catch (Exception ex)

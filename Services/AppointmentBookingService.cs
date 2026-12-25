@@ -171,7 +171,10 @@ namespace Booking.Services
 
                 try
                 {
-                    var savedBooking = await GetBookingByIdAsync(bookingId);
+                    var bookingDate = booking.appointment_date != default
+                        ? booking.appointment_date.ToDateTime(TimeOnly.MinValue)
+                        : Booking.Helpers.DateTimeExtensions.ToIndianTime(DateTime.UtcNow).Date;
+                    var savedBooking = await GetBookingByIdAsync(bookingId, bookingDate);
                     if (savedBooking == null)
                     {
                         savedBooking = booking;
@@ -225,7 +228,8 @@ namespace Booking.Services
                     {
                         try
                         {
-                            var allOps = await GetAllOpRegistrationsAsync();
+                            var opVisitDate = savedBooking.appointment_date.ToDateTime(TimeOnly.MinValue);
+                            var allOps = await GetAllOpRegistrationsAsync(opVisitDate, opVisitDate);
                             var match = allOps.FirstOrDefault(x => (savedBooking.booking_id != Guid.Empty && x.booking_id == savedBooking.booking_id) || x.op_id == opRegistration.op_id);
                             if (match != null && !string.IsNullOrEmpty(match.token_no) && int.TryParse(match.token_no, out int parsedToken) && parsedToken > 0)
                             {
@@ -252,13 +256,10 @@ namespace Booking.Services
         {
             try
             {
-                var endpoint = "api/AppointmentBooking/get-all";
-                if (fromDate.HasValue)
-                {
-                    var fromDateStr = fromDate.Value.ToString("yyyy-MM-dd");
-                    var toDateStr = (toDate ?? fromDate.Value).ToString("yyyy-MM-dd");
-                    endpoint += $"?from_date={fromDateStr}&to_date={toDateStr}";
-                }
+                var istToday = Booking.Helpers.DateTimeExtensions.ToIndianTime(DateTime.UtcNow).Date;
+                var effectiveFrom = (fromDate ?? istToday).Date;
+                var effectiveTo = (toDate ?? fromDate ?? istToday).Date;
+                var endpoint = $"api/AppointmentBooking/get-all?from_date={effectiveFrom:yyyy-MM-dd}&to_date={effectiveTo:yyyy-MM-dd}";
 
                 var response = await _http.GetFromJsonAsync<List<AppointmentBookingModel>>(endpoint);
                 var bookings = response ?? new List<AppointmentBookingModel>();
@@ -368,11 +369,13 @@ namespace Booking.Services
             }
         }
 
-        public async Task<AppointmentBookingModel?> GetBookingByIdAsync(Guid bookingId)
+        public async Task<AppointmentBookingModel?> GetBookingByIdAsync(Guid bookingId, DateTime? appointmentDate = null)
         {
             try
             {
-                var bookings = await GetAllBookingsAsync();
+                var istToday = Booking.Helpers.DateTimeExtensions.ToIndianTime(DateTime.UtcNow).Date;
+                var lookupDate = (appointmentDate ?? istToday).Date;
+                var bookings = await GetAllBookingsAsync(lookupDate, lookupDate);
                 return bookings.FirstOrDefault(b => b.booking_id == bookingId);
             }
             catch (Exception ex)
@@ -799,13 +802,10 @@ namespace Booking.Services
             {
                 var endpoint = "api/OpRegistration/all";
                 var queryParameters = new List<string>();
-                if (fromDate.HasValue)
-                {
-                    var fromDateStr = fromDate.Value.ToString("yyyy-MM-dd");
-                    var toDateStr = (toDate ?? fromDate.Value).ToString("yyyy-MM-dd");
-                    queryParameters.Add($"from_date={fromDateStr}");
-                    queryParameters.Add($"to_date={toDateStr}");
-                }
+                var effectiveFrom = (fromDate ?? Booking.Helpers.DateTimeExtensions.ToIndianTime(DateTime.UtcNow).Date).Date;
+                var effectiveTo = (toDate ?? (fromDate ?? effectiveFrom)).Date;
+                queryParameters.Add($"from_date={effectiveFrom:yyyy-MM-dd}");
+                queryParameters.Add($"to_date={effectiveTo:yyyy-MM-dd}");
                 if (!string.IsNullOrWhiteSpace(visitStatus))
                 {
                     queryParameters.Add($"visit_status={Uri.EscapeDataString(visitStatus)}");

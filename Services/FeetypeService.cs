@@ -34,8 +34,7 @@ namespace Booking.Services
         {
             try
             {
-                var response = await _http.PostAsJsonAsync("api/FeeTypeMaster/insert", feeType);
-                return response.IsSuccessStatusCode;
+                return (await InsertFeeTypeWithResultAsync(feeType)).Success;
             }
             catch (Exception ex)
             {
@@ -48,14 +47,25 @@ namespace Booking.Services
         {
             try
             {
-                var response = await _http.PostAsJsonAsync("api/FeeTypeMaster/update", feeType);
-                return response.IsSuccessStatusCode;
+                return (await UpdateFeeTypeWithResultAsync(feeType)).Success;
             }
             catch (Exception ex)
             {
                 Console.WriteLine($"Error updating fee type: {ex.Message}");
                 return false;
             }
+        }
+
+        public async Task<BackendSaveResult> InsertFeeTypeWithResultAsync(FeeTypeMasterModel feeType)
+        {
+            using var response = await _http.PostAsJsonAsync("api/FeeTypeMaster/insert", feeType);
+            return await BackendSaveResult.FromResponseAsync(response);
+        }
+
+        public async Task<BackendSaveResult> UpdateFeeTypeWithResultAsync(FeeTypeMasterModel feeType)
+        {
+            using var response = await _http.PostAsJsonAsync("api/FeeTypeMaster/update", feeType);
+            return await BackendSaveResult.FromResponseAsync(response);
         }
 
         public async Task<bool> DeleteFeeTypeAsync(int ftcode)

@@ -666,9 +666,6 @@
                     <button id="pdfModalPrintBtn" style="padding:7px 14px;background:#4f46e5;color:#fff;border:none;border-radius:8px;font-weight:600;font-size:13px;cursor:pointer;display:flex;align-items:center;gap:6px;transition:all 0.15s;">
                         <span>🖨️ Print</span>
                     </button>
-                    <button id="pdfModalDownloadBtn" style="padding:7px 14px;background:#16a34a;color:#fff;border:none;border-radius:8px;font-weight:600;font-size:13px;cursor:pointer;display:flex;align-items:center;gap:6px;transition:all 0.15s;">
-                        <span>⬇️ Download</span>
-                    </button>
                     <button id="pdfModalCloseBtn" style="width:34px;height:34px;border-radius:8px;border:1px solid #cbd5e1;background:#fff;color:#64748b;font-weight:bold;font-size:16px;cursor:pointer;display:flex;align-items:center;justify-content:center;transition:all 0.15s;">
                         ✕
                     </button>
@@ -677,7 +674,7 @@
 
             const iframe = document.createElement('iframe');
             iframe.id = 'pdfPreviewFrame';
-            iframe.src = blobUrl;
+            iframe.src = isHtml ? blobUrl : `${blobUrl}#toolbar=0&navpanes=0`;
             iframe.style.cssText = `flex:1;border:none;width:100%;height:100%;background:${isHtml ? '#ffffff' : '#525659'};`;
             modalContent.appendChild(iframe);
 
@@ -696,34 +693,6 @@
 
             document.getElementById('pdfModalCloseBtn').onclick = () => {
                 handleModalClose();
-            };
-
-            document.getElementById('pdfModalDownloadBtn').onclick = async () => {
-                const fileName = (title ? title.replace(/[^a-zA-Z0-9_-]/g, '_') : 'Report') + '.pdf';
-                if (!isHtml && cleanBase64) {
-                    window.downloadPdfFile(cleanBase64, fileName);
-                } else if (isHtml) {
-                    try {
-                        const iframeDoc = iframe.contentDocument || (iframe.contentWindow ? iframe.contentWindow.document : null);
-                        if (window.html2pdf && iframeDoc && iframeDoc.body) {
-                            const opt = {
-                                margin: [6, 6, 6, 6],
-                                filename: fileName,
-                                image: { type: 'jpeg', quality: 0.98 },
-                                html2canvas: { scale: 2, useCORS: true, letterRendering: true, scrollX: 0, scrollY: 0 },
-                                jsPDF: { unit: 'mm', format: 'a4', orientation: 'landscape' }
-                            };
-                            await window.html2pdf().set(opt).from(iframeDoc.body).save();
-                        } else {
-                            iframe.contentWindow.focus();
-                            iframe.contentWindow.print();
-                        }
-                    } catch (e) {
-                        console.error('Download PDF error, triggering print dialog instead:', e);
-                        iframe.contentWindow.focus();
-                        iframe.contentWindow.print();
-                    }
-                }
             };
 
             const printBtn = document.getElementById('pdfModalPrintBtn');
@@ -1371,7 +1340,7 @@
             }
             const blobUrl = URL.createObjectURL(blob);
             iframe._lastBlobUrl = blobUrl;
-            iframe.src = blobUrl;
+            iframe.src = `${blobUrl}#toolbar=0&navpanes=0`;
             return true;
         } catch (err) {
             console.error('setIframePdfBase64 failed:', err);

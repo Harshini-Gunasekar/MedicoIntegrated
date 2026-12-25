@@ -1084,7 +1084,7 @@ namespace Booking.Services
                 }
                 var client = GetClient(effectiveTenant);
                 
-                string[] endpoints = new[] { "api/ItemMaster/getallstocks", "ItemMaster/getallstocks", "Stock/getallstocks" };
+                string[] endpoints = new[] { "api/ItemMaster/getallstocks?isexpiry=false&instock=true", "ItemMaster/getallstocks?isexpiry=false&instock=true", "Stock/getallstocks?isexpiry=false&instock=true" };
                 string? rawJson = null;
 
                 foreach (var ep in endpoints)

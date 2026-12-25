@@ -1254,6 +1254,8 @@
     private List<DoctorMasterModel> doctors = new();
     private List<UnpaidUnbilledPatientItem> allItems = new();
     private List<UnpaidUnbilledPatientItem> activeOtCaseItems = new();
+    private List<OtSurgeryRequestListModel> loadedOtRequests = new();
+    private bool unlinkedOtChargesLoaded = false;
     private List<UnpaidUnbilledPatientItem> filteredItems = new();
     private Dictionary<decimal, List<UnbilledChargeSummary>> unlinkedOtChargesByCustomer = new();
 
@@ -1736,6 +1738,8 @@
     {
         loading = true;
         activeOtCaseItems = new();
+        loadedOtRequests = new();
+        unlinkedOtChargesLoaded = false;
         StateHasChanged();
 
         try
@@ -1759,7 +1763,7 @@
                 todate = toDate.Date.AddDays(1).AddSeconds(-1),
                 pagesize = 1000
             });
-            Task<List<OtSurgeryRequestListModel>> otRequestsTask = ResolvedMode == "TODAY_VISIT" || ResolvedMode == "UNBILLED"
+            Task<List<OtSurgeryRequestListModel>> otRequestsTask = ResolvedMode == "TODAY_VISIT" || ResolvedMode == "UNBILLED" || ResolvedMode == "ALL"
                 ? OtService.GetSurgeryRequestsAsync()
                 : Task.FromResult(new List<OtSurgeryRequestListModel>());
 
@@ -1768,16 +1772,15 @@
             var opRegistrations = (await regsTask) ?? new();
             var ipAdmitted = (await ipAdmittedTask) ?? new();
             var ipDischarged = (await ipDischargedTask) ?? new();
-            var allUnbilledCharges = (await unbilledTask) ?? new();
+            var rawUnbilledCharges = (await unbilledTask) ?? new();
             var billsResponse = await billsTask;
             var bills = billsResponse?.data ?? new();
-            var otRequests = await otRequestsTask;
-            var otCustomerChargeResults = await Task.WhenAll(
-                otRequests
-                    .Where(request => !request.isdeleted && IsActiveOtCaseStatus(request.status) && request.custid > 0)
-                    .Select(request => request.custid)
-                    .Distinct()
-                    .Select(TryLoadUnlinkedOtChargesAsync));
+            var otRequests = (await otRequestsTask) ?? new();
+            loadedOtRequests = otRequests;
+
+            var allUnbilledCharges = rawUnbilledCharges
+                .Where(charge => ShouldIncludeOtUnbilledCharge(charge, otRequests))
+                .ToList();
 
             unlinkedOtChargesByCustomer = allUnbilledCharges
                 .Where(charge =>
@@ -1791,36 +1794,9 @@
                 .GroupBy(charge => charge.custid!.Value)
                 .ToDictionary(group => group.Key, group => group.ToList());
 
-            foreach (var result in otCustomerChargeResults)
+            if (selectedPatientType == "OT")
             {
-                if (result.Error != null)
-                {
-                    Console.WriteLine($"Error loading OT charges for customer {result.CustId}: {result.Error.Message}");
-                    continue;
-                }
-
-                if (!unlinkedOtChargesByCustomer.TryGetValue(result.CustId, out var customerCharges))
-                {
-                    customerCharges = new List<UnbilledChargeSummary>();
-                    unlinkedOtChargesByCustomer[result.CustId] = customerCharges;
-                }
-
-                foreach (var charge in result.Charges.Where(charge =>
-                    charge.billedstatus != true &&
-                    (charge.amount ?? 0) > 0 &&
-                    IsOtConsoleUnbilledCharge(charge)))
-                {
-                    if (string.IsNullOrWhiteSpace(charge.unbilledid) ||
-                        !customerCharges.Any(existing => string.Equals(existing.unbilledid, charge.unbilledid, StringComparison.OrdinalIgnoreCase)))
-                    {
-                        customerCharges.Add(charge);
-                    }
-                }
-            }
-
-            if (otCustomerChargeResults.Any(result => result.Error != null))
-            {
-                ToastService.ShowError("Some active OT patients' unbilled charges could not be loaded.");
+                await EnsureUnlinkedOtChargesLoadedAsync();
             }
 
             // Combine and deduplicate IP registrations
@@ -2332,17 +2308,25 @@
         ApplyFilters();
     }
 
-    private void OnPatientTypeChanged(ChangeEventArgs e)
+    private async Task OnPatientTypeChanged(ChangeEventArgs e)
     {
         selectedPatientType = e.Value?.ToString() ?? "ALL";
         hasInitializedPatientType = true;
+        if (selectedPatientType == "OT")
+        {
+            await EnsureUnlinkedOtChargesLoadedAsync(manageLoading: true);
+        }
         ApplyFilters();
     }
 
-    private void SetPatientTypeQuick(string type)
+    private async Task SetPatientTypeQuick(string type)
     {
         selectedPatientType = type;
         hasInitializedPatientType = true;
+        if (selectedPatientType == "OT")
+        {
+            await EnsureUnlinkedOtChargesLoadedAsync(manageLoading: true);
+        }
         ApplyFilters();
     }
 
@@ -2356,6 +2340,140 @@
         string.Equals(status, "REQUESTED", StringComparison.OrdinalIgnoreCase) ||
         string.Equals(status, "SCHEDULED", StringComparison.OrdinalIgnoreCase) ||
         string.Equals(status, "IN_PROGRESS", StringComparison.OrdinalIgnoreCase);
+
+    private static bool ShouldIncludeOtUnbilledCharge(UnbilledChargeSummary charge, List<OtSurgeryRequestListModel> otRequests)
+    {
+        if (!IsOtConsoleUnbilledCharge(charge))
+        {
+            return true;
+        }
+
+        var nonDeletedRequests = otRequests.Where(r => !r.isdeleted).ToList();
+        if (!nonDeletedRequests.Any())
+        {
+            return true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(charge.entryid) &&
+            Guid.TryParse(charge.entryid.Trim(), out var entryGuid))
+        {
+            var exactMatch = nonDeletedRequests.FirstOrDefault(r => r.request_id == entryGuid);
+            if (exactMatch != null)
+            {
+                return IsActiveOtCaseStatus(exactMatch.status);
+            }
+        }
+
+        List<OtSurgeryRequestListModel> matchingRequests = new();
+        if (charge.ip_id.HasValue && charge.ip_id.Value != Guid.Empty)
+        {
+            matchingRequests = nonDeletedRequests
+                .Where(r => r.ip_id.HasValue && r.ip_id.Value == charge.ip_id.Value)
+                .ToList();
+        }
+
+        if (!matchingRequests.Any() && !string.IsNullOrWhiteSpace(charge.opvisitid))
+        {
+            var opKey = charge.opvisitid.Trim();
+            matchingRequests = nonDeletedRequests
+                .Where(r => !string.IsNullOrWhiteSpace(r.op_id) &&
+                            string.Equals(r.op_id.Trim(), opKey, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+        }
+
+        if (!matchingRequests.Any() && charge.custid.HasValue && charge.custid.Value > 0)
+        {
+            matchingRequests = nonDeletedRequests
+                .Where(r => r.custid == charge.custid.Value)
+                .ToList();
+        }
+
+        if (!matchingRequests.Any())
+        {
+            return true;
+        }
+
+        var latestRequest = matchingRequests
+            .OrderByDescending(r => r.updated_at)
+            .ThenByDescending(r => r.created_at)
+            .First();
+
+        return IsActiveOtCaseStatus(latestRequest.status);
+    }
+
+    private async Task EnsureUnlinkedOtChargesLoadedAsync(bool manageLoading = false)
+    {
+        if (unlinkedOtChargesLoaded)
+        {
+            return;
+        }
+
+        var activeCustIds = loadedOtRequests
+            .Where(request => !request.isdeleted && IsActiveOtCaseStatus(request.status) && request.custid > 0)
+            .Select(request => request.custid)
+            .Distinct()
+            .ToList();
+
+        if (!activeCustIds.Any())
+        {
+            unlinkedOtChargesLoaded = true;
+            return;
+        }
+
+        if (manageLoading)
+        {
+            loading = true;
+            StateHasChanged();
+        }
+
+        try
+        {
+            var otCustomerChargeResults = await Task.WhenAll(activeCustIds.Select(TryLoadUnlinkedOtChargesAsync));
+
+            foreach (var result in otCustomerChargeResults)
+            {
+                if (result.Error != null)
+                {
+                    Console.WriteLine($"Error loading OT charges for customer {result.CustId}: {result.Error.Message}");
+                    continue;
+                }
+
+                if (!unlinkedOtChargesByCustomer.TryGetValue(result.CustId, out var customerCharges))
+                {
+                    customerCharges = new List<UnbilledChargeSummary>();
+                    unlinkedOtChargesByCustomer[result.CustId] = customerCharges;
+                }
+
+                foreach (var charge in result.Charges.Where(charge =>
+                    charge.billedstatus != true &&
+                    (charge.amount ?? 0) > 0 &&
+                    IsOtConsoleUnbilledCharge(charge) &&
+                    ShouldIncludeOtUnbilledCharge(charge, loadedOtRequests)))
+                {
+                    if (string.IsNullOrWhiteSpace(charge.unbilledid) ||
+                        !customerCharges.Any(existing => string.Equals(existing.unbilledid, charge.unbilledid, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        customerCharges.Add(charge);
+                    }
+                }
+            }
+
+            if (otCustomerChargeResults.Any(result => result.Error != null))
+            {
+                ToastService.ShowError("Some active OT patients' unbilled charges could not be loaded.");
+            }
+
+            unlinkedOtChargesLoaded = true;
+        }
+        finally
+        {
+            if (manageLoading)
+            {
+                loading = false;
+                StateHasChanged();
+            }
+        }
+    }
 
     private async Task<(decimal CustId, List<UnbilledChargeSummary> Charges, Exception? Error)> TryLoadUnlinkedOtChargesAsync(decimal custId)
     {

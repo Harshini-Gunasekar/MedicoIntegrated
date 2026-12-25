@@ -200,9 +200,22 @@ namespace Booking.Services
                     return primaryResult;
                 }
 
-                // 2. Fallback: if patientname was provided and combined filter returned 0 bills,
-                // try patientname alone (bills in pharmacy might not have patientid/mobile or might be counter bills)
-                if (!string.IsNullOrWhiteSpace(filter.patientname))
+                // 2. Fallback: if patientid was provided and combined filter returned 0 bills, try patientid alone
+                if (!string.IsNullOrWhiteSpace(filter.patientid) && queryParams.Count > 2)
+                {
+                    var idOnlyParams = new List<string> { $"patientid={Uri.EscapeDataString(filter.patientid.Trim())}" };
+                    if (!string.IsNullOrWhiteSpace(tenantCode))
+                        idOnlyParams.Add($"tenantcode={Uri.EscapeDataString(tenantCode)}");
+
+                    var idResult = await ExecuteQueryAsync(idOnlyParams);
+                    if (idResult.Success && idResult.Data.Count > 0)
+                    {
+                        return idResult;
+                    }
+                }
+
+                // 3. Fallback: when searching by patientname without patientid, try patientname alone
+                if (string.IsNullOrWhiteSpace(filter.patientid) && !string.IsNullOrWhiteSpace(filter.patientname))
                 {
                     var cleanName = CleanPatientName(filter.patientname);
                     var nameOnlyParams = new List<string> { $"patientname={Uri.EscapeDataString(cleanName)}" };
@@ -227,20 +240,6 @@ namespace Booking.Services
                         {
                             return rawResult;
                         }
-                    }
-                }
-
-                // 3. Fallback: if patientid was provided and combined filter returned 0 bills, try patientid alone
-                if (!string.IsNullOrWhiteSpace(filter.patientid) && queryParams.Count > 2)
-                {
-                    var idOnlyParams = new List<string> { $"patientid={Uri.EscapeDataString(filter.patientid.Trim())}" };
-                    if (!string.IsNullOrWhiteSpace(tenantCode))
-                        idOnlyParams.Add($"tenantcode={Uri.EscapeDataString(tenantCode)}");
-
-                    var idResult = await ExecuteQueryAsync(idOnlyParams);
-                    if (idResult.Success && idResult.Data.Count > 0)
-                    {
-                        return idResult;
                     }
                 }
 

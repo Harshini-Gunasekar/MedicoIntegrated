@@ -1,26 +1,21 @@
-// ReconnectModal.razor.js - Resilient Blazor Server Reconnection & Wake-from-Sleep Handler
+
+// ReconnectModal.razor.js
+// Production-oriented Blazor Server reconnection handler
+// Uses lightweight health endpoint instead of favicon polling.
+
 const reconnectModal = document.getElementById("components-reconnect-modal");
-if (reconnectModal) {
-    reconnectModal.addEventListener("components-reconnect-state-changed", handleReconnectStateChanged);
-}
-
 const retryButton = document.getElementById("components-reconnect-button");
-if (retryButton) {
-    retryButton.addEventListener("click", retry);
-}
-
 const reloadButton = document.getElementById("components-reload-button");
-if (reloadButton) {
-    reloadButton.addEventListener("click", () => {
-        window.location.reload();
-    });
-}
-
 const resumeButton = document.getElementById("components-resume-button");
-if (resumeButton) {
-    resumeButton.addEventListener("click", resume);
-}
 
+// Configuration
+const HEALTH_URL = "/health/ping";
+const MAX_ATTEMPTS_BEFORE_RELOAD = 3;
+const MAX_BACKOFF_MS = 5000;
+const HEALTH_TIMEOUT_MS = 5000;
+const WAKE_THRESHOLD_MS = 3000;
+
+// State
 let reconnectShowTimeout = null;
 let reconnectRetryTimeout = null;
 let retryAttempt = 0;
@@ -29,133 +24,253 @@ let isCheckingHealth = false;
 let lastHeartbeatTime = Date.now();
 let tabHiddenTimestamp = 0;
 
-const MAX_ATTEMPTS_BEFORE_RELOAD = 3;
-const MAX_BACKOFF_MS = 5000;
+// --------------------------------------------------
+// Event handlers
+// --------------------------------------------------
 
-function getBackoffDelay() {
-    // 1s, 2s, 4s, up to 5s
-    return Math.min(1000 * Math.pow(2, retryAttempt), MAX_BACKOFF_MS);
+if (reconnectModal) {
+    reconnectModal.addEventListener(
+        "components-reconnect-state-changed",
+        handleReconnectStateChanged
+    );
 }
 
-function scheduleSilentRetry() {
+if (retryButton) {
+    retryButton.addEventListener("click", retry);
+}
+
+if (reloadButton) {
+    reloadButton.addEventListener("click", () => {
+        window.location.reload();
+    });
+}
+
+if (resumeButton) {
+    resumeButton.addEventListener("click", resume);
+}
+
+// --------------------------------------------------
+// Utility functions
+// --------------------------------------------------
+
+function getBackoffDelay() {
+    return Math.min(
+        1000 * Math.pow(2, retryAttempt),
+        MAX_BACKOFF_MS
+    );
+}
+
+function clearReconnectTimers() {
+    clearTimeout(reconnectShowTimeout);
     clearTimeout(reconnectRetryTimeout);
 
-    // If retry attempts exceed threshold, test server availability and reload automatically
+    reconnectShowTimeout = null;
+    reconnectRetryTimeout = null;
+}
+
+function closeReconnectModal() {
+    if (reconnectModal && reconnectModal.open) {
+        try {
+            reconnectModal.close();
+        } catch (e) {
+            console.warn("[Medico Reconnect] Modal close error:", e);
+        }
+    }
+}
+
+function showReconnectModal() {
+    if (reconnectModal && !reconnectModal.open) {
+        try {
+            reconnectModal.showModal();
+        } catch (e) {
+            console.warn("[Medico Reconnect] Modal display error:", e);
+        }
+    }
+}
+
+// --------------------------------------------------
+// Lightweight server health check
+// --------------------------------------------------
+
+async function checkServerHealth() {
+    const controller = new AbortController();
+
+    const timeout = setTimeout(() => {
+        controller.abort();
+    }, HEALTH_TIMEOUT_MS);
+
+    try {
+        const response = await fetch(
+            HEALTH_URL + "?t=" + Date.now(),
+            {
+                method: "GET",
+                cache: "no-store",
+                credentials: "same-origin",
+                signal: controller.signal,
+                headers: {
+                    "Accept": "application/json"
+                }
+            }
+        );
+
+        return response.status === 204;
+    } catch (error) {
+        return false;
+    } finally {
+        clearTimeout(timeout);
+    }
+}
+
+// --------------------------------------------------
+// Automatic retry
+// --------------------------------------------------
+
+function scheduleSilentRetry() {
+    if (reconnectRetryTimeout) {
+        clearTimeout(reconnectRetryTimeout);
+    }
+
     if (retryAttempt >= MAX_ATTEMPTS_BEFORE_RELOAD) {
         checkServerAndReload();
         return;
     }
 
     const delay = getBackoffDelay();
+
     reconnectRetryTimeout = setTimeout(async () => {
         retryAttempt++;
         await silentReconnect();
     }, delay);
 }
 
+// --------------------------------------------------
+// Server availability and page reload
+// --------------------------------------------------
+
 async function checkServerAndReload() {
-    try {
-        const res = await fetch(window.location.pathname, { method: "HEAD", cache: "no-store" });
-        if (res.ok || res.status < 500) {
-            window.location.reload();
-            return;
-        }
-    } catch (e) {
-        // Network or server still restarting
+    const serverAvailable = await checkServerHealth();
+
+    if (serverAvailable) {
+        window.location.reload();
+        return;
     }
 
-    // Ping again in 2 seconds until online
     clearTimeout(reconnectRetryTimeout);
-    reconnectRetryTimeout = setTimeout(checkServerAndReload, 2000);
+
+    reconnectRetryTimeout = setTimeout(
+        checkServerAndReload,
+        2000
+    );
 }
 
+// --------------------------------------------------
+// Silent Blazor reconnect
+// --------------------------------------------------
+
 async function silentReconnect() {
-    if (isReconnecting) return;
+    if (isReconnecting) {
+        return;
+    }
+
     isReconnecting = true;
 
     try {
-        if (window.Blazor && typeof window.Blazor.reconnect === "function") {
+        if (
+            window.Blazor &&
+            typeof window.Blazor.reconnect === "function"
+        ) {
             const successful = await window.Blazor.reconnect();
+
             if (successful) {
                 retryAttempt = 0;
-                clearTimeout(reconnectShowTimeout);
-                clearTimeout(reconnectRetryTimeout);
-                if (reconnectModal && reconnectModal.open) {
-                    try { reconnectModal.close(); } catch { }
-                }
-                isReconnecting = false;
-                return;
-            } else {
-                // Server explicitly refused/rejected this circuit (it is no longer retained in server memory)
-                // Reconnecting to this circuit will NEVER succeed. We must reload the page.
-                console.warn("[Medico Reconnect] Circuit rejected by server. Reloading page...");
-                window.location.reload();
+                clearReconnectTimers();
+                closeReconnectModal();
                 return;
             }
+
+            // Circuit no longer exists on the server.
+            console.warn(
+                "[Medico Reconnect] Circuit rejected. Reloading page."
+            );
+
+            window.location.reload();
+            return;
         }
 
-        if (window.Blazor && typeof window.Blazor.resumeCircuit === "function") {
-            const resumeSuccessful = await window.Blazor.resumeCircuit();
+        if (
+            window.Blazor &&
+            typeof window.Blazor.resumeCircuit === "function"
+        ) {
+            const resumeSuccessful =
+                await window.Blazor.resumeCircuit();
+
             if (resumeSuccessful) {
                 retryAttempt = 0;
-                clearTimeout(reconnectShowTimeout);
-                clearTimeout(reconnectRetryTimeout);
-                if (reconnectModal && reconnectModal.open) {
-                    try { reconnectModal.close(); } catch { }
-                }
-                isReconnecting = false;
+                clearReconnectTimers();
+                closeReconnectModal();
                 return;
             }
         }
 
         scheduleSilentRetry();
-    } catch (err) {
+
+    } catch (error) {
+        console.warn(
+            "[Medico Reconnect] Reconnection attempt failed:",
+            error
+        );
+
         scheduleSilentRetry();
+
     } finally {
         isReconnecting = false;
     }
 }
+
+// --------------------------------------------------
+// Blazor reconnect state changes
+// --------------------------------------------------
 
 function handleReconnectStateChanged(event) {
     const state = event.detail.state;
 
     if (state === "show") {
         clearTimeout(reconnectShowTimeout);
-        // Delay showing reconnect modal by 1.5 seconds so momentary blips don't flicker UI
+
         reconnectShowTimeout = setTimeout(() => {
-            if (reconnectModal && !reconnectModal.open) {
-                try { reconnectModal.showModal(); } catch { }
-            }
+            showReconnectModal();
         }, 1500);
 
         scheduleSilentRetry();
+
     } else if (state === "retrying") {
-        if (reconnectModal && !reconnectModal.open) {
-            try { reconnectModal.showModal(); } catch { }
-        }
+        showReconnectModal();
         scheduleSilentRetry();
+
     } else if (state === "hide") {
-        clearTimeout(reconnectShowTimeout);
-        clearTimeout(reconnectRetryTimeout);
+        clearReconnectTimers();
+
         retryAttempt = 0;
         isReconnecting = false;
-        if (reconnectModal && reconnectModal.open) {
-            try { reconnectModal.close(); } catch { }
-        }
+
+        closeReconnectModal();
+
     } else if (state === "failed") {
         clearTimeout(reconnectShowTimeout);
-        if (reconnectModal && !reconnectModal.open) {
-            try { reconnectModal.showModal(); } catch { }
-        }
+
+        showReconnectModal();
         scheduleSilentRetry();
+
     } else if (state === "rejected") {
-        // Circuit was permanently rejected/evicted by server.
-        // Immediately reload page so the user never gets stuck.
-        clearTimeout(reconnectShowTimeout);
-        clearTimeout(reconnectRetryTimeout);
+        clearReconnectTimers();
+
         window.location.reload();
     }
 }
+
+// --------------------------------------------------
+// Manual retry
+// --------------------------------------------------
 
 async function retry() {
     if (retryButton) {
@@ -164,133 +279,192 @@ async function retry() {
     }
 
     retryAttempt = 0;
+
     try {
-        if (window.Blazor && typeof window.Blazor.reconnect === "function") {
+        if (
+            window.Blazor &&
+            typeof window.Blazor.reconnect === "function"
+        ) {
             const successful = await window.Blazor.reconnect();
+
             if (successful) {
-                if (reconnectModal && reconnectModal.open) {
-                    try { reconnectModal.close(); } catch { }
-                }
-                if (retryButton) {
-                    retryButton.disabled = false;
-                    retryButton.innerText = "Retry";
-                }
+                clearReconnectTimers();
+                closeReconnectModal();
+
                 return;
             }
         }
-    } catch (e) { }
+    } catch (error) {
+        console.warn(
+            "[Medico Reconnect] Manual retry failed:",
+            error
+        );
+    }
 
-    // If reconnect did not succeed, reload page directly!
     window.location.reload();
 }
 
+// --------------------------------------------------
+// Resume existing Blazor circuit
+// --------------------------------------------------
+
 async function resume() {
     try {
-        if (window.Blazor && typeof window.Blazor.resumeCircuit === "function") {
+        if (
+            window.Blazor &&
+            typeof window.Blazor.resumeCircuit === "function"
+        ) {
             const successful = await window.Blazor.resumeCircuit();
+
             if (successful) {
-                if (reconnectModal && reconnectModal.open) {
-                    try { reconnectModal.close(); } catch { }
-                }
+                retryAttempt = 0;
+                clearReconnectTimers();
+                closeReconnectModal();
+
                 return;
             }
         }
-    } catch { }
+    } catch (error) {
+        console.warn(
+            "[Medico Reconnect] Resume failed:",
+            error
+        );
+    }
 
     await retry();
 }
 
-// Handler for when user switches back to tab or device wakes from sleep
+// --------------------------------------------------
+// Device wake / tab resume handling
+// --------------------------------------------------
+
 async function handleTabOrWakeResume(elapsedMs) {
-    if (isCheckingHealth) return;
+    if (isCheckingHealth) {
+        return;
+    }
 
-    const isModalOpen = reconnectModal && reconnectModal.open;
-    const isModalShownClass = reconnectModal && (
-        reconnectModal.classList.contains("components-reconnect-show") ||
-        reconnectModal.classList.contains("components-reconnect-retrying") ||
-        reconnectModal.classList.contains("components-reconnect-failed") ||
-        reconnectModal.classList.contains("components-reconnect-rejected")
-    );
+    const isModalOpen =
+        reconnectModal && reconnectModal.open;
 
-    // If away for less than 3s and modal is not active, connection is likely unaffected
-    if (!isModalOpen && !isModalShownClass && elapsedMs < 3000) {
+    const isModalShownClass =
+        reconnectModal && (
+            reconnectModal.classList.contains(
+                "components-reconnect-show"
+            ) ||
+            reconnectModal.classList.contains(
+                "components-reconnect-retrying"
+            ) ||
+            reconnectModal.classList.contains(
+                "components-reconnect-failed"
+            ) ||
+            reconnectModal.classList.contains(
+                "components-reconnect-rejected"
+            )
+        );
+
+    // Ignore short focus changes when connection is healthy.
+    if (
+        !isModalOpen &&
+        !isModalShownClass &&
+        elapsedMs < WAKE_THRESHOLD_MS
+    ) {
         return;
     }
 
     isCheckingHealth = true;
 
     try {
-        // Step 1: Probe server availability with a fast HEAD request
-        try {
-            const probe = await fetch("/Favicon.png?probe=" + Date.now(), {
-                method: "HEAD",
-                cache: "no-store"
-            });
-            if (!probe.ok && probe.status >= 500) {
-                scheduleSilentRetry();
-                return;
-            }
-        } catch (probeErr) {
-            // Network is still offline (e.g. WiFi reconnecting right after wake)
-            window.addEventListener("online", () => handleTabOrWakeResume(elapsedMs), { once: true });
+        // Step 1: Check server using a lightweight endpoint.
+        const serverAvailable = await checkServerHealth();
+
+        if (!serverAvailable) {
+            scheduleSilentRetry();
             return;
         }
 
-        // Step 2: Server is alive. Verify and restore the Blazor circuit.
-        if (window.Blazor && typeof window.Blazor.reconnect === "function") {
+        // Step 2: Restore existing Blazor circuit.
+        if (
+            window.Blazor &&
+            typeof window.Blazor.reconnect === "function"
+        ) {
             const reconnected = await window.Blazor.reconnect();
+
             if (reconnected) {
-                // Reconnected successfully to the existing circuit!
                 retryAttempt = 0;
-                clearTimeout(reconnectShowTimeout);
-                clearTimeout(reconnectRetryTimeout);
-                if (reconnectModal && reconnectModal.open) {
-                    try { reconnectModal.close(); } catch { }
-                }
+                clearReconnectTimers();
+                closeReconnectModal();
+
                 return;
-            } else {
-                // Circuit was evicted on the server (session expired during sleep).
-                // Auto-reload to immediately give the user a fresh, responsive page!
-                console.warn("[Medico Reconnect] Circuit evicted on server. Auto-reloading page...");
-                window.location.reload();
+            }
+
+            console.warn(
+                "[Medico Reconnect] Circuit expired. Reloading."
+            );
+
+            window.location.reload();
+            return;
+        }
+
+        // Step 3: Try circuit resume if supported.
+        if (
+            window.Blazor &&
+            typeof window.Blazor.resumeCircuit === "function"
+        ) {
+            const resumed = await window.Blazor.resumeCircuit();
+
+            if (resumed) {
+                retryAttempt = 0;
+                clearReconnectTimers();
+                closeReconnectModal();
+
                 return;
             }
         }
 
-        if (window.Blazor && typeof window.Blazor.resumeCircuit === "function") {
-            const resumed = await window.Blazor.resumeCircuit();
-            if (resumed) {
-                retryAttempt = 0;
-                clearTimeout(reconnectShowTimeout);
-                clearTimeout(reconnectRetryTimeout);
-                if (reconnectModal && reconnectModal.open) {
-                    try { reconnectModal.close(); } catch { }
-                }
-                return;
-            }
+        scheduleSilentRetry();
+
+    } catch (error) {
+        console.warn(
+            "[Medico Reconnect] Wake resume error:",
+            error
+        );
+
+        if (
+            elapsedMs > 5000 ||
+            isModalOpen ||
+            isModalShownClass
+        ) {
+            scheduleSilentRetry();
         }
-    } catch (e) {
-        console.warn("[Medico Reconnect] Error during resume check:", e);
-        if (elapsedMs > 5000 || isModalOpen || isModalShownClass) {
-            window.location.reload();
-        }
+
     } finally {
         isCheckingHealth = false;
     }
 }
 
-// Listen for tab visibility changes
+// --------------------------------------------------
+// Tab visibility detection
+// --------------------------------------------------
+
 document.addEventListener("visibilitychange", async () => {
     if (document.visibilityState === "hidden") {
         tabHiddenTimestamp = Date.now();
+
     } else if (document.visibilityState === "visible") {
-        const awayTime = tabHiddenTimestamp > 0 ? (Date.now() - tabHiddenTimestamp) : 0;
+        const awayTime = tabHiddenTimestamp > 0
+            ? Date.now() - tabHiddenTimestamp
+            : 0;
+
         tabHiddenTimestamp = 0;
+
         await handleTabOrWakeResume(awayTime);
     }
 });
 
-// Listen for window focus & pageshow
+// --------------------------------------------------
+// Window focus and pageshow
+// --------------------------------------------------
+
 window.addEventListener("focus", async () => {
     if (document.visibilityState === "visible") {
         await handleTabOrWakeResume(0);
@@ -303,27 +477,36 @@ window.addEventListener("pageshow", async () => {
     }
 });
 
+// --------------------------------------------------
+// Network restored
+// --------------------------------------------------
+
 window.addEventListener("online", async () => {
     retryAttempt = 0;
     await silentReconnect();
 });
 
-// Heartbeat timer running every 2.5s.
-// If the interval between ticks is > 6s, the PC woke up from sleep or tab was frozen!
+// --------------------------------------------------
+// Wake-from-sleep detection
+// --------------------------------------------------
+
+// Local browser timer only.
+// No HTTP request is sent by this heartbeat.
+
 setInterval(async () => {
     const now = Date.now();
     const gap = now - lastHeartbeatTime;
+
     lastHeartbeatTime = now;
 
-    if (gap > 6000) {
-        console.log(`[Medico Reconnect] Wake-from-sleep detected (gap: ${Math.round(gap / 1000)}s).`);
+    if (
+        gap > 6000 &&
+        document.visibilityState === "visible"
+    ) {
+        console.log(
+            `[Medico Reconnect] Wake detected: ${Math.round(gap / 1000)} seconds`
+        );
+
         await handleTabOrWakeResume(gap);
     }
 }, 2500);
-
-// Periodic lightweight keep-alive ping every 25s while active to prevent idle connection drop
-setInterval(() => {
-    if (document.visibilityState === "visible" && (!reconnectModal || !reconnectModal.open)) {
-        fetch("/Favicon.png", { method: "HEAD", cache: "no-store" }).catch(() => {});
-    }
-}, 25000);

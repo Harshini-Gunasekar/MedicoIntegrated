@@ -12,15 +12,14 @@ namespace Booking.Services
             _http = http;
         }
 
-        public async Task<List<AppointmentPreBookingModel>> GetPreBookingsAsync(string? date = null)
+        public async Task<List<AppointmentPreBookingModel>> GetPreBookingsAsync(DateTime? fromDate = null, DateTime? toDate = null)
         {
             try
             {
-                string url = "api/AppointmentPreBooking/get";
-                if (!string.IsNullOrEmpty(date))
-                {
-                    url += $"?date={date}";
-                }
+                var istToday = Booking.Helpers.DateTimeExtensions.ToIndianTime(DateTime.UtcNow).Date;
+                var effectiveFrom = (fromDate ?? istToday).Date;
+                var effectiveTo = (toDate ?? fromDate ?? istToday).Date;
+                string url = $"api/AppointmentPreBooking/get?from_date={effectiveFrom:yyyy-MM-dd}&to_date={effectiveTo:yyyy-MM-dd}";
 
                 var response = await _http.GetAsync(url);
                 if (response.IsSuccessStatusCode)

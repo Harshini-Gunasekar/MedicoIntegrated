@@ -10,6 +10,7 @@ using System;
 using System.Net.Http;
 using System.Linq;
 using SharedComponents.Rcl.Services;
+using Booking.Services;
 
 namespace LabCare.Services
 {
@@ -50,7 +51,8 @@ namespace LabCare.Services
             if (!response.IsSuccessStatusCode)
             {
                 var body = await response.Content.ReadAsStringAsync();
-                throw new Exception($"{operation} failed ({(int)response.StatusCode}): {body}");
+                var message = BackendSaveResult.ExtractMessage(body) ?? $"{operation} failed.";
+                throw new BackendResponseException(message, response.StatusCode);
             }
         }
 

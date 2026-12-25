@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
+using Microsoft.AspNetCore.Components;
 
 namespace Booking.Services
 {
@@ -9,8 +10,14 @@ namespace Booking.Services
     {
         private readonly object _lock = new();
         private readonly List<ToastMessage> _toasts = new();
+        private readonly NavigationManager _navigationManager;
 
         public event Action? OnShow;
+
+        public ToastService(NavigationManager navigationManager)
+        {
+            _navigationManager = navigationManager;
+        }
 
         public List<ToastMessage> Toasts
         {
@@ -23,10 +30,84 @@ namespace Booking.Services
             }
         }
 
-        public void ShowError(string message) => ShowToast(message, "error");
+        public void ShowError(string message)
+        {
+            if (IsOpOrIpPortalPage())
+            {
+                ShowToast(NormalizePortalWarningMessage(message), "warning");
+                return;
+            }
+
+            ShowToast(message, "error");
+        }
         public void ShowSuccess(string message) => ShowToast(message, "success");
-        public void ShowWarning(string message) => ShowToast(message, "warning");
+        public void ShowWarning(string message) => ShowToast(IsOpOrIpPortalPage() ? NormalizePortalWarningMessage(message) : message, "warning");
         public void ShowInfo(string message) => ShowToast(message, "info");
+
+        private bool IsOpOrIpPortalPage()
+        {
+            var path = new Uri(_navigationManager.Uri).AbsolutePath.TrimEnd('/').ToLowerInvariant();
+
+            return path == "/op-dashboard"
+                || path == "/booking/reception"
+                || path == "/booking/outpatient"
+                || path == "/op-token-display"
+                || path == "/optoken-display"
+                || path == "/slots"
+                || path == "/slot-master"
+                || path == "/patientmaster"
+                || path == "/country-master"
+                || path == "/state-master"
+                || path == "/city-master"
+                || path == "/area-master"
+                || path == "/service-type-master"
+                || path == "/op-status-master"
+                || path == "/ip-dashboard"
+                || path == "/booking/ip-registration"
+                || path == "/bill-details"
+                || path == "/booking/available-beds"
+                || path == "/bed-transfers"
+                || path == "/bed-transfer-master"
+                || path == "/discharge-summary"
+                || path == "/ip/nurse-notes"
+                || path == "/beds"
+                || path == "/bed-master"
+                || path == "/wards"
+                || path == "/ward-master"
+                || path == "/room-types"
+                || path == "/room-type-master"
+                || path == "/floors"
+                || path == "/floor-master"
+                || path == "/blocks"
+                || path == "/block-master"
+                || path == "/nurses"
+                || path == "/nurse-master"
+                || path == "/io-particulars"
+                || path == "/io-particulars-master"
+                || path == "/service-names"
+                || path == "/service-name-master"
+                || path == "/schedule-types"
+                || path == "/schedule-type-master"
+                || path == "/summary-templates"
+                || path == "/discharge-template-master";
+        }
+
+        private static string NormalizePortalWarningMessage(string message)
+        {
+            if (string.IsNullOrWhiteSpace(message))
+            {
+                return message;
+            }
+
+            var lowerMessage = message.ToLowerInvariant();
+            var asksForDoctor = lowerMessage.Contains("doctor")
+                && (lowerMessage.Contains("please select")
+                    || lowerMessage.Contains("select a")
+                    || lowerMessage.Contains("select the")
+                    || lowerMessage.Contains("required"));
+
+            return asksForDoctor ? "Please select the doctor" : message;
+        }
 
         public void Success(string message) => ShowSuccess(message);
         public void Error(string message) => ShowError(message);

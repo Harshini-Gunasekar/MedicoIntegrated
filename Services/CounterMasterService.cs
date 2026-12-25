@@ -36,8 +36,7 @@ namespace Booking.Services
         {
             try
             {
-                var response = await _http.PostAsJsonAsync("api/CounterMaster/insert", counter);
-                return response.IsSuccessStatusCode;
+                return (await InsertCounterWithResultAsync(counter)).Success;
             }
             catch (Exception ex)
             {
@@ -50,14 +49,25 @@ namespace Booking.Services
         {
             try
             {
-                var response = await _http.PostAsJsonAsync("api/CounterMaster/update", counter);
-                return response.IsSuccessStatusCode;
+                return (await UpdateCounterWithResultAsync(counter)).Success;
             }
             catch (Exception ex)
             {
                 Console.WriteLine($"Error updating counter: {ex.Message}");
                 return false;
             }
+        }
+
+        public async Task<BackendSaveResult> InsertCounterWithResultAsync(CounterMasterModel counter)
+        {
+            using var response = await _http.PostAsJsonAsync("api/CounterMaster/insert", counter);
+            return await BackendSaveResult.FromResponseAsync(response);
+        }
+
+        public async Task<BackendSaveResult> UpdateCounterWithResultAsync(CounterMasterModel counter)
+        {
+            using var response = await _http.PostAsJsonAsync("api/CounterMaster/update", counter);
+            return await BackendSaveResult.FromResponseAsync(response);
         }
 
         public async Task<string> DeleteCounterAsync(decimal cntcode)

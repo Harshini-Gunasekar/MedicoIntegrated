@@ -304,6 +304,7 @@ app.MapPost("/api/voice/parse", async (HttpRequest request, Booking.Services.Ope
     var json = await openRouter.GenerateMedicalJsonAsync(prompt, audioBase64, "webm");
     return Results.Ok(new { ok = !string.IsNullOrWhiteSpace(json), json });
 }).DisableAntiforgery();
+app.MapMethods("/health/ping", new[] { "GET", "HEAD" }, () => Results.NoContent());
 app.MapRazorComponents<App>()
     .AddInteractiveServerRenderMode();
 
