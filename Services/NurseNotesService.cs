@@ -285,6 +285,163 @@ namespace Booking.Services
             }
         }
 
+        public async Task<(bool Success, string Message)> AddDrugAllergyAsync(NurseDrugAllergyModel.AddDrugAllergyRequest request, string? tenantCode = null, int? userCode = null)
+        {
+            try
+            {
+                if (request.usercode <= 0 && userCode.HasValue && userCode.Value > 0)
+                    request.usercode = userCode.Value;
+                if (request.usercode <= 0)
+                    request.usercode = 1;
+
+                using var req = new HttpRequestMessage(HttpMethod.Post, "api/NurseNotes/drug-allergy/save");
+                req.Content = JsonContent.Create(request);
+                AddTenantHeaders(req, tenantCode, userCode ?? request.usercode);
+
+                var response = await _http.SendAsync(req);
+                var raw = await response.Content.ReadAsStringAsync();
+                return (response.IsSuccessStatusCode, ParseResponseMessage(raw, response.IsSuccessStatusCode, "Drug allergy record saved."));
+            }
+            catch (Exception ex)
+            {
+                return (false, $"Error saving drug allergy record: {ex.Message}");
+            }
+        }
+
+        public async Task<(bool Success, string Message)> UpdateDrugAllergyAsync(NurseDrugAllergyModel.UpdateDrugAllergyRequest request, string? tenantCode = null, int? userCode = null)
+        {
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Post, "api/NurseNotes/drug-allergy/update");
+                req.Content = JsonContent.Create(request);
+                AddTenantHeaders(req, tenantCode, userCode ?? request.usercode);
+
+                var response = await _http.SendAsync(req);
+                var raw = await response.Content.ReadAsStringAsync();
+                return (response.IsSuccessStatusCode, ParseResponseMessage(raw, response.IsSuccessStatusCode, "Drug allergy record updated."));
+            }
+            catch (Exception ex)
+            {
+                return (false, $"Error updating drug allergy record: {ex.Message}");
+            }
+        }
+
+        public async Task<List<NurseDrugAllergyModel.DrugAllergyModel>> GetDrugAllergiesAsync(Guid ipId, string? tenantCode = null, int? userCode = null)
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, $"api/NurseNotes/drug-allergy/all?ip_id={ipId}");
+            AddTenantHeaders(req, tenantCode, userCode);
+
+            using var response = await _http.SendAsync(req);
+            var raw = await response.Content.ReadAsStringAsync();
+            if (!response.IsSuccessStatusCode)
+                throw new HttpRequestException($"Unable to load drug allergy records (HTTP {(int)response.StatusCode}): {raw}");
+
+            return DeserializeNurseNotesList<NurseDrugAllergyModel.DrugAllergyModel>(raw);
+        }
+
+        public async Task<NurseDrugAllergyModel.DrugAllergyModel?> GetDrugAllergyDetailAsync(Guid drugAllergyId, string? tenantCode = null, int? userCode = null)
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, $"api/NurseNotes/drug-allergy/detail/{drugAllergyId}");
+            AddTenantHeaders(req, tenantCode, userCode);
+
+            using var response = await _http.SendAsync(req);
+            var raw = await response.Content.ReadAsStringAsync();
+            if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+                return null;
+            if (!response.IsSuccessStatusCode)
+                throw new HttpRequestException($"Unable to load drug allergy details (HTTP {(int)response.StatusCode}): {raw}");
+
+            return DeserializeObject<NurseDrugAllergyModel.DrugAllergyModel>(raw);
+        }
+
+        public async Task<(bool Success, string Message)> DeleteDrugAllergyAsync(Guid drugAllergyId, string? tenantCode = null, int? userCode = null)
+        {
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, $"api/NurseNotes/drug-allergy/delete?id={drugAllergyId}");
+                AddTenantHeaders(req, tenantCode, userCode);
+
+                var response = await _http.SendAsync(req);
+                var raw = await response.Content.ReadAsStringAsync();
+                return (response.IsSuccessStatusCode, ParseResponseMessage(raw, response.IsSuccessStatusCode, "Drug allergy record deleted."));
+            }
+            catch (Exception ex)
+            {
+                return (false, $"Error deleting drug allergy record: {ex.Message}");
+            }
+        }
+
+        public async Task<(bool Success, string Message)> AddFamilyHistoryAsync(NurseFamilyHistoryModel.AddFamilyHistoryRequest request, string? tenantCode = null, int? userCode = null)
+        {
+            try
+            {
+                if (request.usercode <= 0 && userCode.HasValue && userCode.Value > 0)
+                    request.usercode = userCode.Value;
+                if (request.usercode <= 0)
+                    request.usercode = 1;
+
+                using var req = new HttpRequestMessage(HttpMethod.Post, "api/NurseNotes/family-history/save");
+                req.Content = JsonContent.Create(request);
+                AddTenantHeaders(req, tenantCode, userCode ?? request.usercode);
+
+                var response = await _http.SendAsync(req);
+                var raw = await response.Content.ReadAsStringAsync();
+                return (response.IsSuccessStatusCode, ParseResponseMessage(raw, response.IsSuccessStatusCode, "Family history saved."));
+            }
+            catch (Exception ex)
+            {
+                return (false, $"Error saving family history: {ex.Message}");
+            }
+        }
+
+        public async Task<(bool Success, string Message)> UpdateFamilyHistoryAsync(NurseFamilyHistoryModel.UpdateFamilyHistoryRequest request, string? tenantCode = null, int? userCode = null)
+        {
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Post, "api/NurseNotes/family-history/update");
+                req.Content = JsonContent.Create(request);
+                AddTenantHeaders(req, tenantCode, userCode ?? request.usercode);
+
+                var response = await _http.SendAsync(req);
+                var raw = await response.Content.ReadAsStringAsync();
+                return (response.IsSuccessStatusCode, ParseResponseMessage(raw, response.IsSuccessStatusCode, "Family history updated."));
+            }
+            catch (Exception ex)
+            {
+                return (false, $"Error updating family history: {ex.Message}");
+            }
+        }
+
+        public async Task<List<NurseFamilyHistoryModel.FamilyHistoryModel>> GetFamilyHistoriesAsync(Guid ipId, string? tenantCode = null, int? userCode = null)
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, $"api/NurseNotes/family-history/all?ip_id={ipId}");
+            AddTenantHeaders(req, tenantCode, userCode);
+
+            using var response = await _http.SendAsync(req);
+            var raw = await response.Content.ReadAsStringAsync();
+            if (!response.IsSuccessStatusCode)
+                throw new HttpRequestException($"Unable to load family history (HTTP {(int)response.StatusCode}): {raw}");
+
+            return DeserializeNurseNotesList<NurseFamilyHistoryModel.FamilyHistoryModel>(raw);
+        }
+
+        public async Task<(bool Success, string Message)> DeleteFamilyHistoryAsync(Guid familyHistoryId, string? tenantCode = null, int? userCode = null)
+        {
+            try
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, $"api/NurseNotes/family-history/delete?id={familyHistoryId}");
+                AddTenantHeaders(req, tenantCode, userCode);
+
+                var response = await _http.SendAsync(req);
+                var raw = await response.Content.ReadAsStringAsync();
+                return (response.IsSuccessStatusCode, ParseResponseMessage(raw, response.IsSuccessStatusCode, "Family history record deleted."));
+            }
+            catch (Exception ex)
+            {
+                return (false, $"Error deleting family history: {ex.Message}");
+            }
+        }
+
         public async Task<(bool Success, string Message)> AddServiceAsync(AddServiceRequest request, string? tenantCode = null, int? userCode = null)
         {
             try
@@ -966,6 +1123,60 @@ namespace Booking.Services
             catch { }
 
             return trimmed;
+        }
+
+        private T? DeserializeObject<T>(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                return default;
+
+            using var doc = JsonDocument.Parse(raw);
+            var root = doc.RootElement;
+            if (root.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var property in root.EnumerateObject())
+                {
+                    if (property.Name.Equals("data", StringComparison.OrdinalIgnoreCase) ||
+                        property.Name.Equals("value", StringComparison.OrdinalIgnoreCase) ||
+                        property.Name.Equals("result", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (property.Value.ValueKind == JsonValueKind.Null)
+                            return default;
+                        if (property.Value.ValueKind == JsonValueKind.Object)
+                            return JsonSerializer.Deserialize<T>(property.Value.GetRawText(), _jsonOptions);
+                    }
+                }
+            }
+
+            return JsonSerializer.Deserialize<T>(raw, _jsonOptions);
+        }
+
+        private List<T> DeserializeNurseNotesList<T>(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                return new();
+
+            using var doc = JsonDocument.Parse(raw);
+            var root = doc.RootElement;
+            if (root.ValueKind == JsonValueKind.Array)
+                return JsonSerializer.Deserialize<List<T>>(raw, _jsonOptions) ?? new();
+
+            if (root.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var property in root.EnumerateObject())
+                {
+                    if ((property.Name.Equals("data", StringComparison.OrdinalIgnoreCase) ||
+                         property.Name.Equals("value", StringComparison.OrdinalIgnoreCase) ||
+                         property.Name.Equals("result", StringComparison.OrdinalIgnoreCase) ||
+                         property.Name.Equals("items", StringComparison.OrdinalIgnoreCase)) &&
+                        property.Value.ValueKind == JsonValueKind.Array)
+                    {
+                        return JsonSerializer.Deserialize<List<T>>(property.Value.GetRawText(), _jsonOptions) ?? new();
+                    }
+                }
+            }
+
+            throw new JsonException($"Expected a list response for {typeof(T).Name}.");
         }
 
         private List<T> DeserializeList<T>(string raw)

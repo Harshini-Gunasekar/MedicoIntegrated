@@ -617,5 +617,156 @@ namespace medico_backend.Model
             public string? site { get; set; }
             public string? remarks { get; set; }
         }
+
+        public class NurseDrugAllergyModel
+        {
+            [Table("ip_nurse_note_drug_allergy")]
+            public class DrugAllergyModel
+            {
+                [ExplicitKey]
+                public Guid drug_allergy_id { get; set; } = Guid.NewGuid();
+
+                public Guid ip_id { get; set; }
+                public decimal custid { get; set; }
+                public string? presenting_symptoms { get; set; }
+                public string? provisional_diagnosis { get; set; }
+                public string? old_diagnosis { get; set; }
+                public string? other_diagnosis { get; set; }
+                public string? current_treatment_plan { get; set; }
+                public int? usercode { get; set; }
+                public string tenant_code { get; set; } = string.Empty;
+                public bool isdeleted { get; set; }
+                public DateTime entereddate { get; set; } = DateTime.UtcNow;
+                public DateTime ibsdate { get; set; } = DateTime.UtcNow;
+
+                [Write(false)]
+                public List<DrugAllergyDetailModel> items { get; set; } = new();
+            }
+
+            [Table("ip_nurse_note_drug_allergy_detail")]
+            public class DrugAllergyDetailModel
+            {
+                [ExplicitKey]
+                public Guid drug_detail_id { get; set; } = Guid.NewGuid();
+
+                public Guid drug_allergy_id { get; set; }
+                public Guid ip_id { get; set; }
+                public string entry_type { get; set; } = "CURRENT_MEDICATION";
+                public string drug_name { get; set; } = string.Empty;
+                public string? dose { get; set; }
+                public string? frequency { get; set; }
+                public string? allergy_reaction { get; set; }
+                public string? allergy_severity { get; set; }
+                public bool? continue_medication { get; set; }
+                public string? remarks { get; set; }
+                public int? usercode { get; set; }
+                public string tenant_code { get; set; } = string.Empty;
+                public bool isdeleted { get; set; }
+                public DateTime entereddate { get; set; } = DateTime.UtcNow;
+                public DateTime ibsdate { get; set; } = DateTime.UtcNow;
+            }
+
+            public class AddDrugAllergyRequest
+            {
+                public Guid ip_id { get; set; }
+                public decimal custid { get; set; }
+                public int usercode { get; set; }
+                public DateTime? entereddate { get; set; }
+                public DateTime? ibsdate { get; set; }
+                public string? presenting_symptoms { get; set; }
+                public string? provisional_diagnosis { get; set; }
+                public string? old_diagnosis { get; set; }
+                public string? other_diagnosis { get; set; }
+                public string? current_treatment_plan { get; set; }
+                public List<DrugAllergyDetailRequest> items { get; set; } = new();
+            }
+
+            public class DrugAllergyDetailRequest
+            {
+                public string entry_type { get; set; } = "CURRENT_MEDICATION";
+                public string drug_name { get; set; } = string.Empty;
+                public string? dose { get; set; }
+                public string? frequency { get; set; }
+                public string? allergy_reaction { get; set; }
+                public string? allergy_severity { get; set; }
+                public bool? continue_medication { get; set; }
+                public string? remarks { get; set; }
+            }
+
+            public class UpdateDrugAllergyRequest
+            {
+                public Guid drug_allergy_id { get; set; }
+                public string? presenting_symptoms { get; set; }
+                public string? provisional_diagnosis { get; set; }
+                public string? old_diagnosis { get; set; }
+                public string? other_diagnosis { get; set; }
+                public string? current_treatment_plan { get; set; }
+                public int usercode { get; set; }
+                public DateTime? entereddate { get; set; }
+                public DateTime? ibsdate { get; set; }
+                public List<DrugAllergyDetailRequest> items { get; set; } = new();
+            }
+        }
+
+        public class NurseFamilyHistoryModel
+        {
+            [Table("ip_nurse_note_family_history")]
+            public class FamilyHistoryModel
+            {
+                [ExplicitKey]
+                public Guid family_history_id { get; set; } = Guid.NewGuid();
+
+                public Guid ip_id { get; set; }
+                public decimal custid { get; set; }
+                public string relationship { get; set; } = string.Empty;
+                public string? disease { get; set; }
+                public int? age_of_occurrence { get; set; }
+                public string? duration { get; set; }
+                public int? age_if_alive { get; set; }
+                public int? age_at_death { get; set; }
+                public string? remarks { get; set; }
+                public int? usercode { get; set; }
+                public string tenant_code { get; set; } = string.Empty;
+                public bool isdeleted { get; set; }
+                public DateTime entereddate { get; set; } = DateTime.UtcNow;
+                public DateTime ibsdate { get; set; } = DateTime.UtcNow;
+            }
+
+            public class AddFamilyHistoryRequest
+            {
+                public Guid ip_id { get; set; }
+                public decimal custid { get; set; }
+                public int usercode { get; set; }
+                public DateTime? entereddate { get; set; }
+                public DateTime? ibsdate { get; set; }
+                public List<FamilyHistoryItemRequest> items { get; set; } = new();
+            }
+
+            public class FamilyHistoryItemRequest
+            {
+                public string relationship { get; set; } = string.Empty;
+                public string? disease { get; set; }
+                public int? age_of_occurrence { get; set; }
+                public string? duration { get; set; }
+                public int? age_if_alive { get; set; }
+                public int? age_at_death { get; set; }
+                public string? remarks { get; set; }
+            }
+
+            public class UpdateFamilyHistoryRequest
+            {
+                public Guid family_history_id { get; set; }
+                public string relationship { get; set; } = string.Empty;
+                public string? disease { get; set; }
+                public int? age_of_occurrence { get; set; }
+                public string? duration { get; set; }
+                public int? age_if_alive { get; set; }
+                public int? age_at_death { get; set; }
+                public string? remarks { get; set; }
+                public int usercode { get; set; }
+                public DateTime? entereddate { get; set; }
+                public DateTime? ibsdate { get; set; }
+            }
+        }
     }
 }

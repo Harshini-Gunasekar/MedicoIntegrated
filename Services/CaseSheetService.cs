@@ -136,6 +136,30 @@ namespace Booking.Services
             }
         }
 
+        public async Task<CaseSheetViewModel?> GetClinicalSummaryByOpAsync(Guid opId)
+        {
+            if (opId == Guid.Empty)
+            {
+                throw new ArgumentException("A valid OP ID is required to load the clinical summary.", nameof(opId));
+            }
+
+            var response = await GetClient().GetAsync(
+                $"api/CaseSheet/clinical-summary?op_id={Uri.EscapeDataString(opId.ToString())}");
+            if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+            {
+                return null;
+            }
+            response.EnsureSuccessStatusCode();
+
+            var options = new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true };
+            var vm = await response.Content.ReadFromJsonAsync<CaseSheetViewModel>(options);
+            if (vm != null)
+            {
+                AdjustViewModelDatesToIst(vm);
+            }
+            return vm;
+        }
+
         public async Task<CaseSheetViewModel?> GetCaseSheetByVisitStrictAsync(Guid? opId = null, Guid? ipId = null)
         {
             var queryParams = new List<string>();
