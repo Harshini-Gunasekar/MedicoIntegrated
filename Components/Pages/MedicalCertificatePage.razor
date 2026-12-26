@@ -54,6 +54,8 @@
 <PageTitle>Medical Certificate - Medico Portal</PageTitle>
 }
 
+@if (!EntryOnly)
+{
 <div class="referral-page medical-certificate-page @(Embedded ? "embedded-mode" : "") lc-fadeInUp">
     @* --- HEADER CONSOLE --- *@
     <div class="lab-header-card flex-between">
@@ -193,6 +195,7 @@
         </div>
     </div>
 </div>
+}
 
 @* --- FORM SECTION (Modal) --- *@
 @if (showForm)
@@ -551,11 +554,17 @@
 
 @code {
     [Parameter] public bool Embedded { get; set; }
+    [Parameter] public bool EntryOnly { get; set; }
+    [Parameter] public bool OpenEntryOnLoad { get; set; }
+    [Parameter] public EventCallback OnEntryClosed { get; set; }
     [Parameter] public decimal? InitialCustId { get; set; }
+    [Parameter] public Guid? InitialOpId { get; set; }
+    [Parameter] public string? InitialOpNo { get; set; }
     [Parameter] public Guid? InitialIpId { get; set; }
     [Parameter] public string? InitialIpNo { get; set; }
     [Parameter] public string? InitialPatientName { get; set; }
 
+    private bool entryOpenHandled;
     private const long MaxFileBytes = 20 * 1024 * 1024;
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
     private static readonly TimeZoneInfo IstTimeZone = ResolveIstTimeZone();
@@ -801,6 +810,11 @@
                 }
             }
 
+            if (InitialOpId is Guid opGuid && opGuid != Guid.Empty && !string.IsNullOrWhiteSpace(InitialOpNo))
+            {
+                opNoById[opGuid] = InitialOpNo.Trim();
+            }
+
             if (InitialIpId is Guid ipGuid && ipGuid != Guid.Empty && !string.IsNullOrWhiteSpace(InitialIpNo))
             {
                 ipNoById[ipGuid] = InitialIpNo.Trim();
@@ -857,6 +871,12 @@
                 if (hasViewRight)
                 {
                     await LoadCertificatesCoreAsync(includeDateFilter: !Embedded);
+                }
+
+                if (OpenEntryOnLoad && !entryOpenHandled)
+                {
+                    entryOpenHandled = true;
+                    NewCertificate();
                 }
 
                 await InitModalKeyboardJsAsync();
@@ -1933,23 +1953,27 @@
         var prefillCustId = (Embedded && InitialCustId is > 0)
             ? InitialCustId.Value
             : (decimal.TryParse(filterCustIdText, out var c) ? c : 0);
-        var prefillIpGuid = (Embedded && InitialIpId is Guid g && g != Guid.Empty)
-            ? g
+        var prefillOpGuid = (Embedded && InitialOpId is Guid opGuid && opGuid != Guid.Empty)
+            ? opGuid
+            : (Guid?)null;
+        var prefillIpGuid = (Embedded && InitialIpId is Guid ipGuid && ipGuid != Guid.Empty)
+            ? ipGuid
             : (Guid?)null;
 
         current = new MedicalCertificateSaveForm
         {
             medicalcertificateid = 0,
             custid = prefillCustId,
+            op_id = prefillOpGuid,
             ip_id = prefillIpGuid,
             medicalcategoryid = 0,
             medicaltemplateid = 0,
             usercode = CurrentUserCode
         };
         existingCertificatePath = null;
-        formOpIdText = filterOpIdText;
+        formOpIdText = prefillOpGuid?.ToString() ?? filterOpIdText;
         formIpIdText = prefillIpGuid.HasValue ? prefillIpGuid.Value.ToString() : filterIpIdText;
-        formOpNoText = "";
+        formOpNoText = prefillOpGuid.HasValue ? (InitialOpNo ?? "") : "";
         formIpNoText = prefillIpGuid.HasValue ? (InitialIpNo ?? "") : "";
         patientOpOptions.Clear();
         patientIpOptions.Clear();
@@ -1989,6 +2013,16 @@
 
             patientOpOptions = await opTask;
             patientIpOptions = await ipTask;
+            if (Embedded && InitialOpId is Guid opGuid && opGuid != Guid.Empty)
+            {
+                var initialOp = patientOpOptions.FirstOrDefault(op => op.op_id == opGuid);
+                if (initialOp != null)
+                {
+                    formOpIdText = initialOp.op_id.ToString();
+                    formOpNoText = initialOp.op_no;
+                    current.op_id = initialOp.op_id;
+                }
+            }
             await InvokeAsync(StateHasChanged);
         }
         catch { }
@@ -2208,6 +2242,10 @@
                 if (isEditMode || closeOnInsert || Embedded)
                 {
                     showForm = false;
+                    if (EntryOnly)
+                    {
+                        await OnEntryClosed.InvokeAsync();
+                    }
                 }
                 else
                 {
@@ -2716,7 +2754,7 @@
         }
     }
 
-    private void CloseForm()
+    private async Task CloseForm()
     {
         current = new MedicalCertificateSaveForm();
         existingCertificatePath = null;
@@ -2739,6 +2777,10 @@
         isEditMode = false;
         showForm = false;
         isSubmitted = false;
+        if (EntryOnly)
+        {
+            await OnEntryClosed.InvokeAsync();
+        }
     }
 
     public async ValueTask DisposeAsync()
