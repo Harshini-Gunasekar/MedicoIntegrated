@@ -7,6 +7,8 @@ public class purchase_filter_result
     public DateTime? invoicedate { get; set; }
     public long? vendorcode { get; set; }
     public string? vendorname { get; set; }
+    public int? warehousecode { get; set; }
+    public string? warehousename { get; set; }
     public decimal grossamount { get; set; }
     public decimal totalamount { get; set; }
     public decimal taxamount { get; set; }

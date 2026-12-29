@@ -1,4 +1,5 @@
 using System;
+using Booking.Models;
 
 namespace Booking.Helpers
 {
@@ -44,6 +45,33 @@ namespace Booking.Helpers
         {
             if (!dt.HasValue) return null;
             return dt.Value.ToIndianTime();
+        }
+
+        public static DateTime ToIndianTimeFromLocalOrUtc(this DateTime dt)
+        {
+            if (dt == DateTime.MinValue || dt == DateTime.MaxValue)
+                return dt;
+
+            var utcDateTime = dt.Kind == DateTimeKind.Utc ? dt : dt.ToUniversalTime();
+            return TimeZoneInfo.ConvertTimeFromUtc(utcDateTime, IndianTimeZone);
+        }
+
+        public static bool IsApplicableToDateRange(this DoctorCurrentStatusModel status, DateTime fromDate, DateTime toDate)
+        {
+            var rangeStart = fromDate.Date;
+            var rangeEnd = toDate.Date;
+            var effectiveDate = (status.updated_at != default ? status.updated_at : status.created_at)
+                .ToIndianTimeFromLocalOrUtc().Date;
+
+            if (string.Equals(status.status, "ON_LEAVE", StringComparison.OrdinalIgnoreCase) &&
+                (status.leave_from.HasValue || status.leave_to.HasValue))
+            {
+                var leaveStart = status.leave_from?.ToIndianTimeFromLocalOrUtc().Date ?? effectiveDate;
+                var leaveEnd = status.leave_to?.ToIndianTimeFromLocalOrUtc().Date ?? effectiveDate;
+                return leaveStart <= rangeEnd && leaveEnd >= rangeStart;
+            }
+
+            return effectiveDate >= rangeStart && effectiveDate <= rangeEnd;
         }
 
         public static TimeOnly ToIndianTime(this TimeOnly time)

@@ -207,5 +207,41 @@ namespace medico_backend.Model
             public Guid ip_id { get; set; }
             public string? reason { get; set; }
         }
+
+        public class IpRegistrationSummaryResponse
+        {
+            public string? summary_year { get; set; }
+            public string? summary_period { get; set; }
+            public string? from_date { get; set; }
+            public string? to_date { get; set; }
+            public string? ip_status { get; set; }
+            public int? dcode { get; set; }
+            public IpRegistrationSummaryTotals? totals { get; set; }
+            public List<IpRegistrationPeriodSummary>? period_summary { get; set; }
+        }
+
+        public class IpRegistrationSummaryTotals
+        {
+            public int total_admissions { get; set; }
+            public int admitted_count { get; set; }
+            public int discharged_count { get; set; }
+            public int cancelled_count { get; set; }
+            public int insurance_count { get; set; }
+            public int planned_count { get; set; }
+            public int emergency_count { get; set; }
+        }
+
+        public class IpRegistrationPeriodSummary
+        {
+            public DateTime? period_start { get; set; }
+            public string? period_label { get; set; }
+            public int total_count { get; set; }
+            public int admitted_count { get; set; }
+            public int discharged_count { get; set; }
+            public int cancelled_count { get; set; }
+            public int insurance_count { get; set; }
+            public int planned_count { get; set; }
+            public int emergency_count { get; set; }
+        }
     }
 }

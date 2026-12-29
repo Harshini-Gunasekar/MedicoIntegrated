@@ -197,6 +197,7 @@ namespace Booking.Services
                 if (!setting.pharmacy_purchase_against_master.HasValue) setting.pharmacy_purchase_against_master = false;
                 if (!setting.status_change_on_casesheet_save.HasValue) setting.status_change_on_casesheet_save = false;
                 if (!setting.is_net_payable_required.HasValue) setting.is_net_payable_required = true;
+                if (!setting.is_doctor_consumption_required.HasValue) setting.is_doctor_consumption_required = false;
 
                 _cachedSetting = setting;
                 _cachedTenantCode = currentTenant;
@@ -236,7 +237,8 @@ namespace Booking.Services
                     auto_route_billing_after_register = false,
                     pharmacy_purchase_against_master = false,
                     status_change_on_casesheet_save = false,
-                    is_net_payable_required = true
+                    is_net_payable_required = true,
+                    is_doctor_consumption_required = false
                 };
             }
         }

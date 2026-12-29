@@ -5,6 +5,7 @@
 @using Booking.Helpers
 @using SharedComponents.Rcl.Services
 
+@inject Microsoft.JSInterop.IJSRuntime JS
 @inject DoctorCurrentStatusService StatusService
 @inject DoctorService DoctorService
 @inject DoctorSpecialtyMasterService SpecialtyService
@@ -29,7 +30,17 @@
         <div class="dashboard-title">
             <h1 style="font-size: 1.15rem; font-weight: 800; margin: 0;">Doctor Current Status</h1>
         </div>
-        <div style="display: flex; gap: 8px; align-items: center; position: relative;">
+        <div class="status-header-actions">
+            <div class="status-date-filter">
+                <label for="status-from-date">From</label>
+                <input id="status-from-date" type="date" @bind="statusFromDate" disabled="@loading" />
+                <label for="status-to-date">To</label>
+                <input id="status-to-date" type="date" @bind="statusToDate" disabled="@loading" />
+                <button class="btn-header-action" @onclick="ApplyStatusDateFilterAsync" disabled="@loading">
+                    <i class="bi bi-funnel"></i>
+                    <span>Apply</span>
+                </button>
+            </div>
             <button class="btn-header-action" @onclick="RefreshDataAsync" disabled="@loading">
                 @if (loading)
                 {
@@ -270,6 +281,45 @@
                             </div>
                         </div>
 
+                        @if (editStatus == "ON_LEAVE")
+                        {
+                            <div class="leave-date-grid">
+                                <div class="form-group">
+                                    <label class="form-label">Leave From <span class="required">*</span></label>
+                                    <input type="datetime-local" class="custom-input" @bind="editLeaveFrom" required />
+                                </div>
+                                <div class="form-group">
+                                    <label class="form-label">Leave To <span class="required">*</span></label>
+                                    <input type="datetime-local" class="custom-input" @bind="editLeaveTo" required />
+                                </div>
+                            </div>
+                        }
+
+                        <div class="form-group leave-check-group">
+                            <label class="form-label">Check Leave for a Specific Date</label>
+                            <div class="leave-check-row">
+                                <input type="date" class="custom-input" @bind="leaveCheckDate" @bind:after="ClearLeaveCheckResult" />
+                                <button type="button" class="btn-leave-check" @onclick="CheckLeaveForSelectedDoctorAsync" disabled="@checkingLeave">
+                                    @if (checkingLeave)
+                                    {
+                                        <span class="spinner-border spinner-border-sm" role="status"></span>
+                                    }
+                                    else
+                                    {
+                                        <i class="bi bi-calendar-check"></i>
+                                    }
+                                    <span>Check</span>
+                                </button>
+                            </div>
+                            @if (leaveCheckResult.HasValue)
+                            {
+                                <div class="leave-check-result @(leaveCheckResult.Value ? "leave-result-yes" : "leave-result-no")">
+                                    <i class="bi @(leaveCheckResult.Value ? "bi-calendar-x" : "bi-calendar-check")"></i>
+                                    @(leaveCheckResult.Value ? "Doctor is on leave for this date." : "Doctor is not on leave for this date.")
+                                </div>
+                            }
+                        </div>
+
                         <!-- Expected Return Time -->
                         <div class="form-group">
                             <label class="form-label">Expected Return Time (Optional)</label>
@@ -291,7 +341,7 @@
                         </div>
 
                         <!-- Submit Button -->
-                        @if (hasEditRight)
+                        @if (hasEditRight || hasCreateRight)
                         {
                             <button class="btn-submit-status" @onclick="SubmitStatusUpdateAsync" disabled="@saving">
                                 @if (saving)
@@ -303,6 +353,22 @@
                                 {
                                     <i class="bi bi-send-check-fill"></i>
                                     <span>Save & Publish Status</span>
+                                }
+                            </button>
+                        }
+
+                        @if (hasDeleteRight && currentStatusObj?.status_id > 0)
+                        {
+                            <button type="button" class="btn-delete-status" @onclick="DeleteSelectedStatusAsync" disabled="@(saving || deletingStatus)">
+                                @if (deletingStatus)
+                                {
+                                    <span class="spinner-border spinner-border-sm" role="status"></span>
+                                    <span>Deleting Status...</span>
+                                }
+                                else
+                                {
+                                    <i class="bi bi-trash"></i>
+                                    <span>Delete Current Status</span>
                                 }
                             </button>
                         }
@@ -413,6 +479,14 @@
                                         </div>
                                     }
 
+                                    @if (currentStatus == "ON_LEAVE" && (statusObj?.leave_from != null || statusObj?.leave_to != null))
+                                    {
+                                        <div class="info-row return-time">
+                                            <i class="bi bi-calendar-range"></i>
+                                            <span>Leave: <strong>@GetLeavePeriod(statusObj?.leave_from, statusObj?.leave_to)</strong></span>
+                                        </div>
+                                    }
+
                                     @if (statusObj?.expected_return_time != null && (currentStatus == "BREAK" || currentStatus == "BUSY" || currentStatus == "OFF_DUTY" || currentStatus == "ON_LEAVE"))
                                     {
                                         <div class="info-row return-time">
@@ -464,7 +538,7 @@
                                     <th>Current Status</th>
                                     <th>Change Status</th>
                                     <th>Remarks</th>
-                                    <th>Expected Return</th>
+                                    <th>Leave / Expected Return</th>
                                     <th>Last Updated</th>
                                     <th class="text-end">Actions</th>
                                 </tr>
@@ -512,11 +586,16 @@
                                         </td>
                                         <td><span class="remarks-text">@(statusObj?.remarks ?? "--")</span></td>
                                         <td>
+                                            @if (currentStatus == "ON_LEAVE" && (statusObj?.leave_from != null || statusObj?.leave_to != null))
+                                            {
+                                                <span class="return-text"><i class="bi bi-calendar-range"></i> @GetLeavePeriod(statusObj?.leave_from, statusObj?.leave_to)</span>
+                                                <br />
+                                            }
                                             @if (statusObj?.expected_return_time != null)
                                             {
                                                 <span class="return-text"><i class="bi bi-clock"></i> @statusObj.expected_return_time.Value.ToString("hh:mm tt, dd MMM")</span>
                                             }
-                                            else
+                                            else if (currentStatus != "ON_LEAVE" || (statusObj?.leave_from == null && statusObj?.leave_to == null))
                                             {
                                                 <span class="text-muted">--</span>
                                             }
@@ -553,6 +632,12 @@
     private string editStatus = "IN_OPD";
     private string? editRemarks = string.Empty;
     private DateTime? editExpectedReturnTime = null;
+    private DateTime? editLeaveFrom = null;
+    private DateTime? editLeaveTo = null;
+    private DateTime leaveCheckDate = DateTime.Today;
+    private bool checkingLeave = false;
+    private bool? leaveCheckResult;
+    private bool deletingStatus = false;
 
     private string searchQuery = string.Empty;
     private string selectedTab = "ALL";
@@ -562,6 +647,11 @@
     private bool hasEditRight = false;
     private bool hasDeleteRight = false;
     private bool hasViewRight = true;
+    private DateTime statusFromDate = DateTime.UtcNow.ToIndianTime().Date;
+    private DateTime statusToDate = DateTime.UtcNow.ToIndianTime().Date;
+    private DateTime appliedStatusFromDate = DateTime.UtcNow.ToIndianTime().Date;
+    private DateTime appliedStatusToDate = DateTime.UtcNow.ToIndianTime().Date;
+    private bool statusLoadSucceeded;
 
     private void EvaluateRights()
     {
@@ -580,7 +670,7 @@
             hasViewRight = RoleService.HasRoleId(658) || RoleService.HasAction("Doctor Portal", "Doctor Status", "View") || RoleService.HasRight("Doctor Portal", "Doctor Status");
             hasCreateRight = RoleService.HasRoleId(659) || RoleService.HasAction("Doctor Portal", "Doctor Status", "Create");
             hasEditRight = RoleService.HasRoleId(660) || RoleService.HasAction("Doctor Portal", "Doctor Status", "Edit");
-            hasDeleteRight = false;
+            hasDeleteRight = RoleService.HasAction("Doctor Portal", "Doctor Status", "Delete");
         }
         else
         {
@@ -644,21 +734,37 @@
 
     private async Task LoadDataAsync()
     {
+        statusLoadSucceeded = false;
+        if (statusFromDate.Date > statusToDate.Date)
+        {
+            ToastService.ShowError("From date must be on or before to date.");
+            return;
+        }
+
         loading = true;
         try
         {
             var docsTask = DoctorService.GetDoctorsAsync();
             var specsTask = SpecialtyService.GetDoctorSpecialtiesAsync();
-            var statusesTask = StatusService.GetAllStatusesAsync();
+            var statusesTask = StatusService.GetStatusesForDateRangeAsync(
+                statusFromDate.Date, statusToDate.Date);
 
             await Task.WhenAll(docsTask, specsTask, statusesTask);
 
             allDoctors = docsTask.Result.Where(d => !d.deleted).OrderBy(d => d.name).ToList();
             specialtiesMap = specsTask.Result.ToDictionary(s => s.spcode, s => s.name ?? "General");
 
-            var statusList = statusesTask.Result ?? new List<DoctorCurrentStatusModel>();
+            var statusList = statusesTask.Result;
+            if (statusList == null)
+            {
+                statusFromDate = appliedStatusFromDate;
+                statusToDate = appliedStatusToDate;
+                ToastService.ShowError("Unable to load doctor statuses for the selected date range.");
+                return;
+            }
             
             statusMap = statusList
+                .Where(status => status.IsApplicableToDateRange(statusFromDate, statusToDate))
                 .GroupBy(s => s.dcode)
                 .ToDictionary(
                     g => g.Key, 
@@ -666,6 +772,8 @@
                           .ThenByDescending(s => s.status_id)
                           .First()
                 );
+            appliedStatusFromDate = statusFromDate.Date;
+            appliedStatusToDate = statusToDate.Date;
 
             if (selectedDcode == 0 && allDoctors.Any())
             {
@@ -674,10 +782,14 @@
                 doctorSearchQuery = $"{firstDoc.name} ({GetSpecialtyName(firstDoc.spcode)})";
                 OnDoctorSelected();
             }
+
+            statusLoadSucceeded = true;
         }
         catch (Exception ex)
         {
             Console.WriteLine($"[DoctorCurrentStatus] Load error: {ex.Message}");
+            statusFromDate = appliedStatusFromDate;
+            statusToDate = appliedStatusToDate;
             ToastService.ShowError($"Failed to load doctor availability: {ex.Message}");
         }
         finally
@@ -689,7 +801,15 @@
     private async Task RefreshDataAsync()
     {
         await LoadDataAsync();
-        ToastService.ShowSuccess("Doctor availability refreshed.");
+        if (statusLoadSucceeded)
+        {
+            ToastService.ShowSuccess("Doctor availability refreshed.");
+        }
+    }
+
+    private async Task ApplyStatusDateFilterAsync()
+    {
+        await LoadDataAsync();
     }
 
     private void OpenDoctorDropdown()
@@ -740,6 +860,7 @@
         selectedDcode = 0;
         doctorSearchQuery = string.Empty;
         isDoctorDropdownOpen = true;
+        leaveCheckResult = null;
     }
 
     private void OnDoctorSelected()
@@ -751,13 +872,19 @@
             editStatus = NormalizeStatus(existingStatus.status);
             editRemarks = existingStatus.remarks ?? "";
             editExpectedReturnTime = existingStatus.expected_return_time;
+            editLeaveFrom = existingStatus.leave_from;
+            editLeaveTo = existingStatus.leave_to;
         }
         else
         {
             editStatus = "IN_OPD";
             editRemarks = "";
             editExpectedReturnTime = null;
+            editLeaveFrom = null;
+            editLeaveTo = null;
         }
+
+        leaveCheckResult = null;
     }
 
     private void SelectForEdit(long dcode)
@@ -801,23 +928,39 @@
         try
         {
             var normStatus = NormalizeStatus(editStatus);
+            if (normStatus == "ON_LEAVE" && (!editLeaveFrom.HasValue || !editLeaveTo.HasValue))
+            {
+                ToastService.ShowWarning("Please enter both Leave From and Leave To dates.");
+                return;
+            }
+
+            if (normStatus == "ON_LEAVE" && editLeaveFrom.HasValue && editLeaveTo.HasValue && editLeaveTo < editLeaveFrom)
+            {
+                ToastService.ShowWarning("Leave To must be later than or equal to Leave From.");
+                return;
+            }
+
+            var existing = statusMap.GetValueOrDefault(selectedDcode);
             var model = new DoctorCurrentStatusModel
             {
+                status_id = existing?.status_id ?? 0,
                 dcode = selectedDcode,
                 status = normStatus,
                 remarks = editRemarks,
                 expected_return_time = editExpectedReturnTime,
+                leave_from = normStatus == "ON_LEAVE" ? editLeaveFrom : null,
+                leave_to = normStatus == "ON_LEAVE" ? editLeaveTo : null,
                 tenant_code = TenantState.TenantCode,
                 updated_by = TenantState.UserCode > 0 ? TenantState.UserCode : 1,
+                created_at = existing?.created_at ?? DateTime.Now,
                 updated_at = DateTime.Now
             };
-
-            statusMap[selectedDcode] = model;
-            StateHasChanged();
 
             var success = await StatusService.SetStatusAsync(model);
             if (success)
             {
+                statusMap[selectedDcode] = model;
+                OnDoctorSelected();
                 var docName = allDoctors.FirstOrDefault(d => d.dcode == selectedDcode)?.name ?? "Doctor";
                 ToastService.ShowSuccess($"Status set to '{GetStatusLabel(normStatus)}' for {docName}");
             }
@@ -836,30 +979,109 @@
         }
     }
 
+    private async Task CheckLeaveForSelectedDoctorAsync()
+    {
+        if (selectedDcode <= 0)
+        {
+            ToastService.ShowWarning("Please select a doctor before checking leave.");
+            return;
+        }
+
+        checkingLeave = true;
+        leaveCheckResult = null;
+        try
+        {
+            leaveCheckResult = await StatusService.CheckLeaveAsync(selectedDcode, leaveCheckDate);
+            if (!leaveCheckResult.HasValue)
+            {
+                ToastService.ShowError("Unable to check the doctor's leave status.");
+            }
+        }
+        finally
+        {
+            checkingLeave = false;
+        }
+    }
+
+    private void ClearLeaveCheckResult()
+    {
+        leaveCheckResult = null;
+    }
+
+    private async Task DeleteSelectedStatusAsync()
+    {
+        if (!hasDeleteRight || !statusMap.TryGetValue(selectedDcode, out var existing) || existing.status_id <= 0)
+        {
+            ToastService.ShowError("There is no saved status available to delete.");
+            return;
+        }
+
+        try
+        {
+            var confirmed = await JS.InvokeAsync<bool>("confirm", "Delete the saved status for this doctor?");
+            if (!confirmed) return;
+
+            deletingStatus = true;
+            if (!await StatusService.DeleteStatusAsync(existing.status_id))
+            {
+                ToastService.ShowError("Failed to delete the doctor's status.");
+                return;
+            }
+
+            statusMap.Remove(selectedDcode);
+            OnDoctorSelected();
+            ToastService.ShowSuccess("Doctor status deleted.");
+        }
+        catch (Microsoft.JSInterop.JSException ex)
+        {
+            ToastService.ShowError($"Unable to confirm status deletion: {ex.Message}");
+        }
+        finally
+        {
+            deletingStatus = false;
+        }
+    }
+
     private async Task QuickSetStatusAsync(long dcode, string status)
     {
         try
         {
             var normStatus = NormalizeStatus(status);
-            var existing = statusMap.GetValueOrDefault(dcode) ?? new DoctorCurrentStatusModel { dcode = dcode };
-            existing.dcode = dcode;
-            existing.status = normStatus;
-            existing.updated_at = DateTime.Now;
-            existing.updated_by = TenantState.UserCode > 0 ? TenantState.UserCode : 1;
-
-            statusMap[dcode] = existing;
-            if (selectedDcode == dcode)
+            var existing = statusMap.GetValueOrDefault(dcode);
+            if (normStatus == "ON_LEAVE" && (existing?.leave_from is null || existing?.leave_to is null))
             {
-                editStatus = normStatus;
+                SelectForEdit(dcode);
+                editStatus = "ON_LEAVE";
+                ToastService.ShowWarning("Enter Leave From and Leave To dates in the status panel before saving.");
+                return;
             }
 
-            StateHasChanged();
+            var updated = new DoctorCurrentStatusModel
+            {
+                status_id = existing?.status_id ?? 0,
+                dcode = dcode,
+                tenant_code = existing?.tenant_code ?? TenantState.TenantCode,
+                status = normStatus,
+                remarks = existing?.remarks,
+                expected_return_time = existing?.expected_return_time,
+                leave_from = normStatus == "ON_LEAVE" ? existing?.leave_from : null,
+                leave_to = normStatus == "ON_LEAVE" ? existing?.leave_to : null,
+                created_at = existing?.created_at ?? DateTime.Now,
+                updated_at = DateTime.Now,
+                updated_by = TenantState.UserCode > 0 ? TenantState.UserCode : 1
+            };
 
-            var success = await StatusService.SetStatusAsync(existing);
+            var success = await StatusService.SetStatusAsync(updated);
             if (success)
             {
+                statusMap[dcode] = updated;
+                if (selectedDcode == dcode) OnDoctorSelected();
                 var docName = allDoctors.FirstOrDefault(d => d.dcode == dcode)?.name ?? "Doctor";
                 ToastService.ShowSuccess($"Status set to '{GetStatusLabel(normStatus)}' for {docName}");
+            }
+            else
+            {
+                ToastService.ShowError("Failed to update status on server.");
             }
         }
         catch (Exception ex)
@@ -998,5 +1220,12 @@
         if (diff.TotalSeconds <= 0) return "Due back now";
         if (diff.TotalMinutes < 60) return $"in {(int)diff.TotalMinutes} mins";
         return $"in {(int)diff.TotalHours} hrs {(int)diff.Minutes} mins";
+    }
+
+    private string GetLeavePeriod(DateTime? from, DateTime? to)
+    {
+        var fromText = from.HasValue ? from.Value.ToIndianTimeFromLocalOrUtc().ToString("dd MMM yyyy, hh:mm tt") : "Not specified";
+        var toText = to.HasValue ? to.Value.ToIndianTimeFromLocalOrUtc().ToString("dd MMM yyyy, hh:mm tt") : "Not specified";
+        return $"{fromText} - {toText}";
     }
 }

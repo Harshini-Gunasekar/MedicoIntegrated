@@ -34,23 +34,13 @@ namespace MedicoAi.Services
             if (_isStreaming) return;
 
             _isStreaming = true;
-            ConnectionState = "SignalR Streaming Active";
+            ConnectionState = "Loaded";
             OnStreamStatusChanged?.Invoke(ConnectionState);
 
             _cts = new CancellationTokenSource();
-            _timer = new PeriodicTimer(TimeSpan.FromSeconds(pollIntervalSeconds));
 
-            _ = Task.Run(async () =>
-            {
-                // Immediate initial fetch
-                await FetchAndNotifyVitalsAsync();
-
-                while (_timer != null && await _timer.WaitForNextTickAsync(_cts.Token))
-                {
-                    if (_cts.IsCancellationRequested) break;
-                    await FetchAndNotifyVitalsAsync();
-                }
-            }, _cts.Token);
+            // Fetch once on initialization rather than polling periodically
+            _ = FetchAndNotifyVitalsAsync();
         }
 
         public async Task<List<VitalsItem>> FetchAndNotifyVitalsAsync()

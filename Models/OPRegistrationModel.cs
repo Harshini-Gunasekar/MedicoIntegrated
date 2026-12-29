@@ -224,6 +224,15 @@ namespace Booking.Models
         }
 
         // Direct walk-in — no booking needed
+        public class DirectWalkinDoctorRequest
+        {
+            public int dcode { get; set; }
+            public int? department_code { get; set; }
+
+            [JsonConverter(typeof(FlexibleNullableGuidConverter))]
+            public Guid? slot_detail_id { get; set; }
+        }
+
         public class DirectWalkinRequest
         {
             public decimal custid { get; set; }
@@ -234,6 +243,8 @@ namespace Booking.Models
 
             [JsonConverter(typeof(FlexibleNullableGuidConverter))]
             public Guid? slot_detail_id { get; set; }
+            [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+            public List<DirectWalkinDoctorRequest>? doctors { get; set; }
             public string visit_type { get; set; } = "NEWVISIT";
             public string? notes { get; set; }
             public int? serviceid { get; set; }
@@ -241,6 +252,26 @@ namespace Booking.Models
             public string? tenant_code { get; set; }
             public string? walkin_time { get; set; }
             public int? usercode { get; set; }
+        }
+
+        public class DirectWalkinDcodesPayload
+        {
+            public decimal custid { get; set; }
+            public List<int> dcodes { get; set; } = new();
+            public int? department_code { get; set; }
+            public string visit_type { get; set; } = "NEWVISIT";
+            public string? notes { get; set; }
+            public int? usercode { get; set; }
+            public string? walkin_time { get; set; }
+        }
+
+        public class DirectWalkinDoctorsPayload
+        {
+            public decimal custid { get; set; }
+            public List<DirectWalkinDoctorRequest> doctors { get; set; } = new();
+            public string visit_type { get; set; } = "NEWVISIT";
+            public int? usercode { get; set; }
+            public string? walkin_time { get; set; }
         }
 
         // Transfer to another doctor after duty doctor consultation
@@ -381,6 +412,16 @@ namespace Booking.Models
             public int? enteredbhcode { get; set; }
             public int? cntcode { get; set; }
             public int? usercode { get; set; }               // who added it — logged in notes only
+        }
+
+        public class AddDoctorsToOpRequest
+        {
+            [JsonConverter(typeof(FlexibleGuidConverter))]
+            public Guid op_id { get; set; }
+            public List<int> dcodes { get; set; } = new();
+            public string visit_type { get; set; } = "NEWVISIT";
+            public string? notes { get; set; }
+            public int? usercode { get; set; }
         }
     } 
 }

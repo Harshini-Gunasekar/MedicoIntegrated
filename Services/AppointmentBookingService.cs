@@ -472,24 +472,29 @@ namespace Booking.Services
             }
         }
 
-        public async Task<string> DirectWalkinAsync(OPRegistrationModel.DirectWalkinRequest request)
+        public async Task<string> DirectWalkinAsync(
+            OPRegistrationModel.DirectWalkinRequest request,
+            bool? slotRequiredPayload = null)
         {
             try
             {
                 request.usercode = GetEffectiveUserCode(request.usercode);
                 var jsonOptions = new System.Text.Json.JsonSerializerOptions { WriteIndented = true };
-                var jsonPayload = System.Text.Json.JsonSerializer.Serialize(request, jsonOptions);
+                var apiPayload = BuildDirectWalkinPayload(request, slotRequiredPayload);
+                var jsonPayload = System.Text.Json.JsonSerializer.Serialize(
+                    apiPayload, apiPayload.GetType(), jsonOptions);
                 Console.WriteLine("--- DIRECT WALKIN PAYLOAD ---");
                 Console.WriteLine(jsonPayload);
                 Console.WriteLine("-----------------------------");
 
-                var response = await _http.PostAsJsonAsync("api/OpRegistration/direct-walkin", request);
+                var response = await PostDirectWalkinPayloadAsync(apiPayload, jsonOptions);
                 var rawResponse = await response.Content.ReadAsStringAsync();
 
                 Console.WriteLine("--- DIRECT WALKIN RESPONSE ---");
                 Console.WriteLine(rawResponse);
                 Console.WriteLine("------------------------------");
 
+                var isMultiDoctorWalkin = request.doctors?.Count > 1;
                 if (!response.IsSuccessStatusCode || 
                     rawResponse.Contains("token range not configured", StringComparison.OrdinalIgnoreCase) || 
                     rawResponse.Contains("not configured on this slot", StringComparison.OrdinalIgnoreCase))
@@ -497,8 +502,23 @@ namespace Booking.Services
                     Console.WriteLine("[DirectWalkinAsync] Token range error detected. Attempting Fallback 1: nullifying slot_detail_id...");
                     var originalSlotId = request.slot_detail_id;
                     request.slot_detail_id = null;
+                    if (slotRequiredPayload == true && request.doctors != null)
+                    {
+                        foreach (var doctor in request.doctors)
+                        {
+                            doctor.slot_detail_id = null;
+                        }
+                    }
+                    else if (isMultiDoctorWalkin)
+                    {
+                        foreach (var doctor in request.doctors!)
+                        {
+                            doctor.slot_detail_id = null;
+                        }
+                    }
 
-                    var fallbackResponse = await _http.PostAsJsonAsync("api/OpRegistration/direct-walkin", request);
+                    apiPayload = BuildDirectWalkinPayload(request, slotRequiredPayload);
+                    var fallbackResponse = await PostDirectWalkinPayloadAsync(apiPayload, jsonOptions);
                     var fallbackRaw = await fallbackResponse.Content.ReadAsStringAsync();
 
                     Console.WriteLine("--- FALLBACK 1 DIRECT WALKIN RESPONSE ---");
@@ -508,6 +528,11 @@ namespace Booking.Services
                     if (fallbackResponse.IsSuccessStatusCode && 
                         !fallbackRaw.Contains("token range not configured", StringComparison.OrdinalIgnoreCase) && 
                         !fallbackRaw.Contains("not configured on this slot", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return fallbackRaw;
+                    }
+
+                    if (isMultiDoctorWalkin)
                     {
                         return fallbackRaw;
                     }
@@ -566,6 +591,57 @@ namespace Booking.Services
                 Console.WriteLine($"Error doing direct walkin: {ex.Message}");
                 return $"Error|{ex.Message}";
             }
+        }
+
+        private static object BuildDirectWalkinPayload(
+            OPRegistrationModel.DirectWalkinRequest request,
+            bool? slotRequiredPayload)
+        {
+            if (slotRequiredPayload == true)
+            {
+                return new OPRegistrationModel.DirectWalkinDoctorsPayload
+                {
+                    custid = request.custid,
+                    doctors = request.doctors?.ToList() ?? new(),
+                    visit_type = request.visit_type,
+                    usercode = request.usercode,
+                    walkin_time = request.walkin_time
+                };
+            }
+
+            if (slotRequiredPayload == false)
+            {
+                var dcodes = request.doctors?.Select(doctor => doctor.dcode).ToList() ?? new();
+                if (dcodes.Count == 0)
+                {
+                    var doctorCode = request.dcode ?? request.duty_dcode;
+                    if (doctorCode.HasValue && doctorCode.Value > 0)
+                    {
+                        dcodes.Add(doctorCode.Value);
+                    }
+                }
+
+                return new OPRegistrationModel.DirectWalkinDcodesPayload
+                {
+                    custid = request.custid,
+                    dcodes = dcodes,
+                    department_code = request.department_code,
+                    visit_type = request.visit_type,
+                    notes = request.notes,
+                    usercode = request.usercode,
+                    walkin_time = request.walkin_time
+                };
+            }
+
+            return request;
+        }
+
+        private async Task<HttpResponseMessage> PostDirectWalkinPayloadAsync(
+            object payload,
+            System.Text.Json.JsonSerializerOptions jsonOptions)
+        {
+            using var content = JsonContent.Create(payload, payload.GetType(), options: jsonOptions);
+            return await _http.PostAsync("api/OpRegistration/direct-walkin", content);
         }
 
         public async Task<string> DressingRegistrationAsync(OPRegistrationModel.DressingRegistrationRequest request)
@@ -669,6 +745,28 @@ namespace Booking.Services
             catch (Exception ex)
             {
                 Console.WriteLine($"Error adding services to op: {ex.Message}");
+                return $"Error|{ex.Message}";
+            }
+        }
+
+        public async Task<string> AddDoctorsToOpAsync(OPRegistrationModel.AddDoctorsToOpRequest request)
+        {
+            try
+            {
+                request.usercode = GetEffectiveUserCode(request.usercode);
+                var response = await _http.PostAsJsonAsync("api/OpRegistration/add-doctors", request);
+                var rawResponse = await response.Content.ReadAsStringAsync();
+
+                if (!response.IsSuccessStatusCode)
+                {
+                    return $"Error|HTTP {(int)response.StatusCode}: {rawResponse}";
+                }
+
+                return rawResponse;
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Error adding doctors to op: {ex.Message}");
                 return $"Error|{ex.Message}";
             }
         }

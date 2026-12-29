@@ -21,6 +21,10 @@ namespace Booking.Models
 
         public string? remarks { get; set; }
 
+        public DateTime? leave_from { get; set; }
+
+        public DateTime? leave_to { get; set; }
+
         public DateTime? expected_return_time { get; set; }
 
         public long? updated_by { get; set; }

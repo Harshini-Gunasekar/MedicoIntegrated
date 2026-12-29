@@ -15,19 +15,71 @@ namespace Booking.Services
         public async Task<List<IPRegistrationModel.IpRegistrationModel>> GetIpRegistrationsAsync(
             string? status = null,
             DateTime? fromDate = null,
-            DateTime? toDate = null)
+            DateTime? toDate = null,
+            int? dcode = null,
+            int? rmtcode = null,
+            int? wrdcode = null,
+            string? admissionType = null)
         {
             var queryParams = new List<string>();
             if (!string.IsNullOrWhiteSpace(status) && !status.Equals("ALL", StringComparison.OrdinalIgnoreCase))
                 queryParams.Add($"ip_status={Uri.EscapeDataString(status)}");
+            if (dcode.HasValue && dcode.Value > 0)
+                queryParams.Add($"dcode={dcode.Value}");
             if (fromDate.HasValue)
                 queryParams.Add($"from_date={fromDate.Value:yyyy-MM-dd}");
             if (toDate.HasValue)
                 queryParams.Add($"to_date={toDate.Value:yyyy-MM-dd}");
+            if (!string.IsNullOrWhiteSpace(admissionType) && !admissionType.Equals("ALL", StringComparison.OrdinalIgnoreCase))
+                queryParams.Add($"admission_type={Uri.EscapeDataString(admissionType)}");
+            queryParams.Add($"roomtype={(rmtcode.HasValue && rmtcode.Value > 0 ? rmtcode.Value.ToString() : "")}");
+            queryParams.Add($"ward={(wrdcode.HasValue && wrdcode.Value > 0 ? wrdcode.Value.ToString() : "")}");
             var endpoint = "api/IpRegistration/get";
             if (queryParams.Count > 0)
                 endpoint += "?" + string.Join("&", queryParams);
             return await FetchIpListAsync(endpoint);
+        }
+
+        public async Task<IPRegistrationModel.IpRegistrationSummaryResponse?> GetIpSummaryAsync(
+            string? summaryYear = null,
+            string? summaryPeriod = "Month-wise",
+            DateTime? fromDate = null,
+            DateTime? toDate = null,
+            string? ipStatus = null,
+            int? dcode = null,
+            string? admissionType = null)
+        {
+            try
+            {
+                var queryParams = new List<string>();
+                if (!string.IsNullOrWhiteSpace(summaryYear))
+                    queryParams.Add($"summary_year={Uri.EscapeDataString(summaryYear)}");
+                if (!string.IsNullOrWhiteSpace(summaryPeriod))
+                    queryParams.Add($"summary_period={Uri.EscapeDataString(summaryPeriod)}");
+                if (fromDate.HasValue)
+                    queryParams.Add($"from_date={fromDate.Value:yyyy-MM-dd}");
+                if (toDate.HasValue)
+                    queryParams.Add($"to_date={toDate.Value:yyyy-MM-dd}");
+                if (!string.IsNullOrWhiteSpace(ipStatus) && !ipStatus.Equals("ALL", StringComparison.OrdinalIgnoreCase))
+                    queryParams.Add($"ip_status={Uri.EscapeDataString(ipStatus)}");
+                if (dcode.HasValue && dcode.Value > 0)
+                    queryParams.Add($"dcode={dcode.Value}");
+                if (!string.IsNullOrWhiteSpace(admissionType) && !admissionType.Equals("ALL", StringComparison.OrdinalIgnoreCase))
+                    queryParams.Add($"admission_type={Uri.EscapeDataString(admissionType)}");
+
+                var endpoint = "api/IpRegistration/summary";
+                if (queryParams.Count > 0)
+                    endpoint += "?" + string.Join("&", queryParams);
+
+                return await _http.GetFromJsonAsync<IPRegistrationModel.IpRegistrationSummaryResponse>(
+                    endpoint,
+                    new System.Text.Json.JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"Error fetching IP summary: {ex.Message}");
+                return null;
+            }
         }
 
         public async Task<List<IPRegistrationModel.IpRegistrationModel>> GetActiveAdmissionsAsync()

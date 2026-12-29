@@ -17,6 +17,7 @@ namespace Booking.Services
         public decimal WalkinCustid { get; set; }
         public DateTime WalkinDate { get; set; } = DateTime.UtcNow.ToIndianTime().Date;
         public int WalkinDcode { get; set; }
+        public List<int> AdditionalWalkinDcodes { get; set; } = new();
         public int DutyDcode { get; set; }
         public string WalkinRegType { get; set; } = "OP";
         public int SelectedServiceId { get; set; } = 0;
@@ -39,6 +40,7 @@ namespace Booking.Services
             WalkinCustid = 0;
             WalkinDate = DateTime.UtcNow.ToIndianTime().Date;
             WalkinDcode = 0;
+            AdditionalWalkinDcodes.Clear();
             DutyDcode = 0;
             WalkinRegType = "OP";
             SelectedServiceId = 0;

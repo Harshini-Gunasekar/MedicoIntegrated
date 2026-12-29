@@ -437,7 +437,7 @@
                                     <th style="width: 66px; min-width: 66px; max-width: 66px; text-align: center; white-space: normal; line-height: 1.05; padding: 0.35rem 0.15rem;">Investi-<br />gations</th>
                                 }
                                 <th style="width: 72px; text-align: center;">VIP</th>
-                                @if (canAccessServices || hasCaseSheetViewRight || hasMedicalCertificateCreateRight)
+                                @if (canAccessServices || hasCaseSheetViewRight || hasMedicalCertificateCreateRight || hasPrintCaseSheetRight)
                                 {
                                     <th style="width: 70px; text-align: center;">Actions</th>
                                 }
@@ -681,7 +681,7 @@
                                             }
                                         </div>
                                     </td>
-                                    @if (canAccessServices || hasCaseSheetViewRight || hasMedicalCertificateCreateRight)
+                                    @if (canAccessServices || hasCaseSheetViewRight || hasMedicalCertificateCreateRight || hasPrintCaseSheetRight)
                                     {
                                         <td style="text-align: center; vertical-align: middle; position: relative; overflow: visible;">
                                             <div class="actions-dropdown-container">
@@ -718,6 +718,25 @@
                                                                     @onclick="async () => { ToggleOpActionDropdown(b.op_id); await OpenDoctorNotesAsync(b); }"
                                                                     @ondblclick:stopPropagation="true">
                                                                 <i class="bi bi-journal-text"></i>
+                                                            </button>
+                                                        }
+                                                        @if (hasPrintCaseSheetRight)
+                                                        {
+                                                            <button type="button"
+                                                                    class="action-icon-btn print-casesheet"
+                                                                    title="Print Case Sheet"
+                                                                    aria-label="Print case sheet for @b.patient_name"
+                                                                    disabled="@isPrintingQueueCaseSheet"
+                                                                    @onclick="async () => { ToggleOpActionDropdown(b.op_id); await PrintQueueCaseSheetAsync(b.op_id, null, b.op_no); }"
+                                                                    @ondblclick:stopPropagation="true">
+                                                                @if (isPrintingQueueCaseSheet)
+                                                                {
+                                                                    <span class="spinner-border spinner-border-sm"></span>
+                                                                }
+                                                                else
+                                                                {
+                                                                    <i class="bi bi-printer"></i>
+                                                                }
                                                             </button>
                                                         }
                                                         @if (canAccessServices || hasCaseSheetViewRight)
@@ -1026,6 +1045,20 @@
                                                         <button type="button" class="action-item-btn" style="color: #4f46e5;" @onclick="() => { OpenNurseNotesForIp(a); ToggleDropdown(a.ip_id); }">
                                                             <i class="bi bi-clipboard2-pulse-fill" style="color: #4f46e5;"></i>
                                                             <span>Nurse Notes</span>
+                                                        </button>
+                                                    }
+                                                    @if (hasPrintCaseSheetRight)
+                                                    {
+                                                        <button type="button" class="action-item-btn" disabled="@isPrintingQueueCaseSheet" @onclick="async () => { ToggleDropdown(a.ip_id); await PrintQueueCaseSheetAsync(null, a.ip_id, a.ip_no); }">
+                                                            @if (isPrintingQueueCaseSheet)
+                                                            {
+                                                                <span class="spinner-border spinner-border-sm"></span>
+                                                            }
+                                                            else
+                                                            {
+                                                                <i class="bi bi-printer"></i>
+                                                            }
+                                                            <span>Print Case Sheet</span>
                                                         </button>
                                                     }
                                                     @if (hasDischargeViewRight)
@@ -2360,8 +2393,13 @@
             hasMedicalCertificateCreateRight = true;
             canAccessVitals = true;
             canAccessServices = true;
+            hasPrintCaseSheetRight = true;
             return;
         }
+
+        hasPrintCaseSheetRight = RoleService.HasRoleId(376) ||
+                                 RoleService.HasAction("OP Portal", "Outpatient Visiting", "Print Casesheet") ||
+                                 TenantState.HasActionRight("OP Portal", "Outpatient Visiting", "Print Casesheet");
 
         if (RoleService.IsPermissionsLoaded)
         {
@@ -2917,6 +2955,8 @@
     // Case Sheet modal state fields
     private bool showCaseSheetModal = false;
     private bool hasCaseSheetViewRight = true;
+    private bool hasPrintCaseSheetRight;
+    private bool isPrintingQueueCaseSheet;
     private Guid selectedOpId = Guid.Empty;
     private string selectedOpNo = string.Empty;
     private decimal selectedCustId = 0;
@@ -3496,18 +3536,6 @@
         _ = LoadCustomersAsync();
         _ = LoadDoctorServiceTypesAsync();
         _ = LoadDoctorTestMastersAsync();
-
-        autoRefreshTimer = new System.Threading.Timer(async _ =>
-        {
-            try
-            {
-                await InvokeAsync(async () =>
-                {
-                    await RefreshActiveTabQueue(isSilent: true);
-                });
-            }
-            catch { }
-        }, null, 15000, 15000);
 
         _ = RunWaitingClockAsync();
     }
@@ -4755,9 +4783,6 @@
 
             // Sort by start time then token number
             todayBookings = mappedBookings.OrderBy(b => b.slot_start_time).ThenBy(b => b.token_no).ToList();
-
-            // Background non-blocking enrichment for case sheet statuses
-            _ = EnrichCaseSheetStatusesAsync(filteredRegs);
         }
         catch (Exception ex)
         {
@@ -4767,71 +4792,6 @@
         {
             loading = false;
             StateHasChanged();
-        }
-    }
-
-    private async Task EnrichCaseSheetStatusesAsync(List<OPRegistrationModel.OpRegistrationModel> regs)
-    {
-        try
-        {
-            // Only check visits that might need status updates (not already completed/cancelled/rescheduled)
-            var candidateRegs = regs.Where(r =>
-            {
-                var s = r.visit_status?.Trim().ToUpperInvariant() ?? "";
-                return s is not ("COMPLETED" or "VISITED" or "CONFIRMED" or "CANCELLED" or "CANCELED" or "NOT ATTENDED" or "RESCHEDULED" or "REBOOKED");
-            }).ToList();
-
-            if (!candidateRegs.Any()) return;
-
-            var csTasks = candidateRegs.Select(async r =>
-            {
-                try
-                {
-                    var cs = await CaseSheetService.GetCaseSheetByVisitAsync(r.op_id, null);
-                    return (opId: r.op_id, cs: cs);
-                }
-                catch
-                {
-                    return (opId: r.op_id, cs: (CaseSheetViewModel?)null);
-                }
-            }).ToList();
-
-            var csResults = await Task.WhenAll(csTasks);
-            bool updated = false;
-
-            foreach (var (opId, cs) in csResults)
-            {
-                if (cs == null || string.IsNullOrEmpty(cs.sheet_id)) continue;
-
-                var booking = todayBookings.FirstOrDefault(b => b.op_id == opId || b.booking_id == opId);
-                if (booking == null) continue;
-
-                if (string.Equals(cs.sheet_status, "FINALIZED", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(cs.sheet_status, "COMPLETED", StringComparison.OrdinalIgnoreCase))
-                {
-                    if (booking.booking_status != "COMPLETED")
-                    {
-                        booking.booking_status = "COMPLETED";
-                        updated = true;
-                    }
-                    StopWaitingTime(booking.op_id);
-                }
-                else if (!ShowAllStatusPatients && booking.booking_status == "WAITING")
-                {
-                    booking.booking_status = "IN_CONSULTATION";
-                    StopWaitingTime(booking.op_id);
-                    updated = true;
-                }
-            }
-
-            if (updated)
-            {
-                await InvokeAsync(StateHasChanged);
-            }
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"[EnrichCaseSheetStatusesAsync] Error: {ex.Message}");
         }
     }
 
@@ -5164,21 +5124,25 @@
         try
         {
             var normStatus = NormalizeDoctorStatus(statusModalEditStatus);
+            var existingStatus = modalStatusMap.GetValueOrDefault(statusModalDcode);
             var model = new Booking.Models.DoctorCurrentStatusModel
             {
+                status_id = existingStatus?.status_id ?? 0,
                 dcode = statusModalDcode,
                 status = normStatus,
                 remarks = statusModalRemarks,
                 expected_return_time = statusModalExpectedReturnTime,
+                leave_from = normStatus == "ON_LEAVE" ? existingStatus?.leave_from : null,
+                leave_to = normStatus == "ON_LEAVE" ? existingStatus?.leave_to : null,
                 tenant_code = TenantCode,
+                created_at = existingStatus?.created_at ?? DateTime.Now,
                 updated_at = DateTime.Now
             };
-
-            modalStatusMap[statusModalDcode] = model;
 
             var success = await StatusService.SetStatusAsync(model);
             if (success)
             {
+                modalStatusMap[statusModalDcode] = model;
                 var docObj = doctors.FirstOrDefault(d => d.dcode == statusModalDcode);
                 var docName = string.IsNullOrWhiteSpace(docObj?.name) ? docObj?.doctorfullname ?? "Doctor" : docObj.name;
                 ToastService.ShowSuccess($"Status set to '{GetDoctorStatusLabel(normStatus)}' for {docName}");
@@ -5869,6 +5833,90 @@
         else
         {
             activeDropdownIpId = ipId;
+        }
+    }
+
+    private async Task PrintQueueCaseSheetAsync(Guid? opId, Guid? ipId, string? visitNo)
+    {
+        if (!hasPrintCaseSheetRight)
+        {
+            ToastService.ShowError("You do not have permission to print Case Sheets.");
+            return;
+        }
+
+        if ((!opId.HasValue || opId.Value == Guid.Empty) && (!ipId.HasValue || ipId.Value == Guid.Empty))
+        {
+            ToastService.ShowWarning("Invalid visit record.");
+            return;
+        }
+
+        try
+        {
+            isPrintingQueueCaseSheet = true;
+            var caseSheet = await CaseSheetService.GetCaseSheetByVisitStrictAsync(opId, ipId);
+            if (string.IsNullOrWhiteSpace(caseSheet?.sheet_id))
+            {
+                ToastService.ShowWarning("Case sheet not available for this visit.");
+                return;
+            }
+
+            var url = $"api/report/getopcasesheet?sheet_id={Uri.EscapeDataString(caseSheet.sheet_id)}&isletterhead=true";
+            if (!string.IsNullOrWhiteSpace(TenantState.TenantCode))
+            {
+                url += $"&tenant_code={Uri.EscapeDataString(TenantState.TenantCode)}";
+            }
+            if (!string.IsNullOrWhiteSpace(TenantState.AuthToken))
+            {
+                var token = Uri.EscapeDataString(TenantState.AuthToken);
+                url += $"&token={token}&auth_token={token}";
+            }
+
+            using var client = ClientFactory.CreateClient("DoctorApi");
+            if (!string.IsNullOrWhiteSpace(TenantState.TenantCode))
+            {
+                client.DefaultRequestHeaders.Remove("tenant_code");
+                client.DefaultRequestHeaders.Add("tenant_code", TenantState.TenantCode);
+            }
+            if (!string.IsNullOrWhiteSpace(TenantState.AuthToken))
+            {
+                client.DefaultRequestHeaders.Authorization =
+                    new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", TenantState.AuthToken);
+            }
+
+            using var response = await client.GetAsync(url);
+            if (!response.IsSuccessStatusCode)
+            {
+                if (response.StatusCode == System.Net.HttpStatusCode.InternalServerError)
+                {
+                    ToastService.ShowWarning("No contents in casesheet");
+                }
+                else
+                {
+                    var error = await response.Content.ReadAsStringAsync();
+                    ToastService.ShowError($"Failed to fetch Case Sheet PDF: {error}");
+                }
+                return;
+            }
+
+            var base64 = (await response.Content.ReadAsStringAsync()).Trim().Trim('"');
+            if (string.IsNullOrWhiteSpace(base64))
+            {
+                ToastService.ShowWarning("Case sheet not available or empty for this visit.");
+                return;
+            }
+
+            var title = string.IsNullOrWhiteSpace(visitNo) ? "Case Sheet" : $"Case Sheet - {visitNo}";
+            await JSRuntime.InvokeVoidAsync("openBase64Pdf", base64, title);
+            ToastService.ShowSuccess("Case sheet sent to printer.");
+        }
+        catch (Exception ex)
+        {
+            ToastService.ShowError($"Error printing case sheet: {ex.Message}");
+        }
+        finally
+        {
+            isPrintingQueueCaseSheet = false;
+            StateHasChanged();
         }
     }
 

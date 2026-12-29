@@ -183,6 +183,55 @@ document.addEventListener('keydown', function (e) {
     const target = e.target;
     if (!target) return;
 
+    if (target.matches && target.matches('.drug-allergy-name-input')) {
+        const dropdown = target.closest('.drug-allergy-name-wrap')
+            ?.querySelector('.drug-allergy-item-dropdown');
+        const options = dropdown
+            ? Array.from(dropdown.querySelectorAll('.drug-allergy-item-option'))
+            : [];
+
+        if (options.length > 0 && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+            e.preventDefault();
+            e.stopPropagation();
+
+            let activeIndex = Number.parseInt(target.dataset.activeOptionIndex, 10);
+            if (!Number.isInteger(activeIndex) || activeIndex < 0 || activeIndex >= options.length) {
+                activeIndex = e.key === 'ArrowDown' ? -1 : 0;
+            }
+            activeIndex = e.key === 'ArrowDown'
+                ? (activeIndex + 1) % options.length
+                : (activeIndex - 1 + options.length) % options.length;
+
+            target.dataset.activeOptionIndex = String(activeIndex);
+            options.forEach((option, index) => {
+                const isActive = index === activeIndex;
+                option.classList.toggle('active', isActive);
+                option.setAttribute('aria-selected', String(isActive));
+            });
+            options[activeIndex].scrollIntoView({ block: 'nearest' });
+            return;
+        }
+
+        if (options.length > 0 && e.key === 'Enter') {
+            e.preventDefault();
+            e.stopPropagation();
+
+            let activeIndex = Number.parseInt(target.dataset.activeOptionIndex, 10);
+            if (!Number.isInteger(activeIndex) || activeIndex < 0 || activeIndex >= options.length) {
+                activeIndex = 0;
+            }
+            options[activeIndex].click();
+            return;
+        }
+
+        if (options.length > 0 && e.key === 'Escape') {
+            e.preventDefault();
+            e.stopPropagation();
+            target.blur();
+            return;
+        }
+    }
+
     if (target.matches && target.matches('.diagnosis-first-field') &&
         (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
         e.preventDefault();
@@ -248,6 +297,35 @@ document.addEventListener('keydown', function (e) {
 
     // Allow Enter key multiline in textareas if Shift key is pressed
     if (tagName === 'TEXTAREA' && e.shiftKey) {
+        return;
+    }
+
+    if (target.matches && target.matches('.drug-allergy-current-treatment')) {
+        const nextField = target.closest('.drug-allergy-table-wrap')
+            ?.querySelector('.drug-allergy-entry-type:not([disabled])');
+        if (nextField) {
+            e.preventDefault();
+            e.stopPropagation();
+            nextField.focus();
+        }
+        return;
+    }
+
+    if (target.matches && target.matches('.drug-allergy-remarks')) {
+        e.preventDefault();
+        e.stopPropagation();
+        const saveButton = target.closest('.drug-allergy-table-wrap')
+            ?.querySelector('.drug-allergy-save-button');
+        if (saveButton && !saveButton.disabled) {
+            target.dispatchEvent(new Event('input', { bubbles: true }));
+            target.dispatchEvent(new Event('change', { bubbles: true }));
+            target.blur();
+            window.setTimeout(function () {
+                if (!saveButton.disabled) {
+                    saveButton.click();
+                }
+            }, 60);
+        }
         return;
     }
 

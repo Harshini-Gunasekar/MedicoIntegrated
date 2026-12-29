@@ -30,7 +30,8 @@ namespace Booking.Services
                 {
                     return await response.Content.ReadFromJsonAsync<HmsDueBillsResponse>();
                 }
-                else
+                else if (response.StatusCode == System.Net.HttpStatusCode.MethodNotAllowed ||
+                         response.StatusCode == System.Net.HttpStatusCode.NotFound)
                 {
                     var query = BuildQueryString(filter);
                     var getResponse = await _http.GetAsync($"api/HmsDueCollection/due-bills?{query}");
@@ -57,7 +58,8 @@ namespace Booking.Services
                     var resObj = await response.Content.ReadFromJsonAsync<HmsDueBillsResponse>();
                     return resObj?.data ?? new();
                 }
-                else
+                else if (response.StatusCode == System.Net.HttpStatusCode.MethodNotAllowed ||
+                         response.StatusCode == System.Net.HttpStatusCode.NotFound)
                 {
                     var query = BuildQueryString(filter);
                     var getResponse = await _http.GetAsync($"api/HmsDueCollection/due-bills?{query}");
@@ -71,17 +73,6 @@ namespace Booking.Services
             catch (Exception ex)
             {
                 Console.WriteLine($"Error in GetDueBillsAsync: {ex.Message}");
-                // Fallback attempt
-                try
-                {
-                    var query = BuildQueryString(filter);
-                    var resObj = await _http.GetFromJsonAsync<HmsDueBillsResponse>($"api/HmsDueCollection/due-bills?{query}");
-                    return resObj?.data ?? new();
-                }
-                catch (Exception exFallback)
-                {
-                    Console.WriteLine($"Fallback error in GetDueBillsAsync: {exFallback.Message}");
-                }
             }
             return new List<HmsAllDueBillRow>();
         }
