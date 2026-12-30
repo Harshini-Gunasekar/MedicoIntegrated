@@ -68,6 +68,7 @@ public sealed class MedicoBentoData
     public int OpCompleted { get; set; }
     public int OpWaiting { get; set; }
     public int OpBooked { get; set; }
+    public int OpRescheduled { get; set; }
     public int OpAvgWaitMins { get; set; }
     public int OpWalkIn { get; set; }
     public int UpcomingNext2Hours { get; set; }
@@ -88,6 +89,7 @@ public sealed class MedicoBentoData
     public string IpIcuBeds { get; set; } = "0/0";
     public string IpGeneralBeds { get; set; } = "0/0";
     public string IpDeluxeBeds { get; set; } = "0/0";
+    public List<RoomTypeBedCount> IpRoomTypes { get; set; } = new();
     public int IpCriticalPercent { get; set; }
     public int IpStablePercent { get; set; } = 100;
     public int IpCriticalCount { get; set; }
@@ -95,7 +97,11 @@ public sealed class MedicoBentoData
     public string IpCriticalWardSummary { get; set; } = "No critical alerts";
     public int IpVisitedRounds { get; set; }
     public int IpTotalRounds { get; set; }
+    public int IpInHospitalVisited { get; set; }
+    public int IpOutsideVisited { get; set; }
+    public int IpVisitingTotalEntries { get; set; }
     public List<VisitedDoctorRow> VisitedDoctors { get; set; } = new();
+    public List<BentoDetailRow> VisitedDoctorPatients { get; set; } = new();
     public List<BentoDetailRow> IpDetailRows { get; set; } = new();
 
     // OT
@@ -114,6 +120,7 @@ public sealed class MedicoBentoData
     public string OtRoomStatus { get; set; } = "Idle";
     public string OtRoomSurgeon { get; set; } = "-";
     public string OtRoomTeam { get; set; } = "0 Inside • 0 Scheduled";
+    public List<OtRoomInfo> OtRooms { get; set; } = new();
     public List<BentoDetailRow> OtDetailRows { get; set; } = new();
 
     // Pharmacy
@@ -171,5 +178,9 @@ public sealed record DoctorOpRow(string Name, int Completed, int Waiting, int Bo
 }
 
 public sealed record VisitedDoctorRow(string Name, string Color, string Status);
+
+public sealed record RoomTypeBedCount(string Name, int Occupied, int Total);
+
+public sealed record OtRoomInfo(string Name, string Status, string Surgeon, string Procedure, string PatientName, int TotalCount, int CompletedCount);
 
 public sealed record PharmacyDayBar(string Day, int SalesPct, int DiscountPct, int PurchasePct);
