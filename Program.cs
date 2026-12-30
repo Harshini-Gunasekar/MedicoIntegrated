@@ -163,6 +163,7 @@ builder.Services.AddScoped<Booking.Services.AppointmentBookingService>();
 builder.Services.AddScoped<Booking.Services.CaseSheetService>();
 builder.Services.AddScoped<Booking.Services.VitalsService>();
 builder.Services.AddScoped<Booking.Services.HmsBillingService>();
+builder.Services.AddScoped<Booking.Services.HmsEstimateService>();
 builder.Services.AddScoped<Booking.Services.BillingStateService>();
 builder.Services.AddScoped<Booking.Services.WalkinStateService>();
 builder.Services.AddScoped<Booking.Services.HmsDueCollectionService>();

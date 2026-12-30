@@ -481,6 +481,17 @@ namespace Booking.Models
             new RolePermissionItem { Role_id = 1119, Main_module = "Medical Certificate", Sub_module = "Certificate Template Master", Module = "Create", Product_id = "MEDICO_APP" },
             new RolePermissionItem { Role_id = 1120, Main_module = "Medical Certificate", Sub_module = "Certificate Template Master", Module = "Edit", Product_id = "MEDICO_APP" },
             new RolePermissionItem { Role_id = 1121, Main_module = "Medical Certificate", Sub_module = "Certificate Template Master", Module = "Delete", Product_id = "MEDICO_APP" },
+
+            // Billing Portal - IP Patient list (Estimate) (Roles 1122 - 1127)
+            new RolePermissionItem { Role_id = 1122, Main_module = "Billing Portal", Sub_module = "IP Patient list", Module = "View", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1123, Main_module = "Billing Portal", Sub_module = "IP Patient list", Module = "Create", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1124, Main_module = "Billing Portal", Sub_module = "IP Patient list", Module = "Edit", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1125, Main_module = "Billing Portal", Sub_module = "IP Patient list", Module = "Delete", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1126, Main_module = "Billing Portal", Sub_module = "IP Patient list", Module = "Print", Product_id = "MEDICO_APP" },
+            new RolePermissionItem { Role_id = 1127, Main_module = "Billing Portal", Sub_module = "IP Patient list", Module = "Log", Product_id = "MEDICO_APP" },
+
+            // Billing Portal - Estimate Bills List (Role 1128)
+            new RolePermissionItem { Role_id = 1128, Main_module = "Billing Portal", Sub_module = "Estimate Bills List", Module = "View", Product_id = "MEDICO_APP" },
         };
     }
 }

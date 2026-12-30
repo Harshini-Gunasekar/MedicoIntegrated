@@ -1,0 +1,2410 @@
+@page "/estimate-bill"
+@page "/estimate-bill/{EstimateIdParam:long}"
+@rendermode InteractiveServer
+@using Booking.Helpers
+@using Booking.Models
+@using LabCare.Models
+@using Medico_Backend.Model
+@using Microsoft.AspNetCore.Components.Server.ProtectedBrowserStorage
+@using Newtonsoft.Json
+@using SharedComponents.Rcl.Models
+@inject Booking.Services.HmsEstimateService EstimateService
+@inject Booking.Services.HmsBillingService HmsBillingService
+@inject Booking.Services.DoctorService DoctorService
+@inject Booking.Services.CounterMasterService CounterMasterService
+@inject Booking.Services.PaymodeMasterService PaymodeService
+@inject Booking.Services.HmsDueCollectionService DueCollectionService
+@inject Booking.Services.RoleMasterService RoleService
+@inject LabCare.Services.TestService LabCareTestSvc
+@inject LabCare.Services.UserService LabCareUserSvc
+@inject Booking.Services.ToastService ToastService
+@inject NavigationManager Navigation
+@inject IHttpClientFactory ClientFactory
+@inject IJSRuntime JS
+@inject ProtectedLocalStorage _sessionStorage
+@inject SharedComponents.Rcl.Services.TenantSessionState TenantState
+@implements IDisposable
+
+<PageTitle>@(ListOnlyMode ? "Estimate Bills List" : "IP Patient list")</PageTitle>
+
+@if (ListOnlyMode ? !canViewEstimateList : !canViewEstimate)
+{
+    <div class="estimate-page">
+        <div class="est-shell">
+            <div class="est-card text-center py-5">
+                <i class="bi bi-shield-lock text-danger" style="font-size: 2.5rem;"></i>
+                <h4 class="mt-2 fw-bold">Access Denied</h4>
+                <p class="text-muted mb-0">You do not have permission to view @(ListOnlyMode ? "Estimate Bills List" : "IP Patient list").</p>
+            </div>
+        </div>
+    </div>
+}
+else
+{
+<div class="estimate-page">
+    @if (!showEditor)
+    {
+        @if (!ListOnlyMode && showTodayIpList)
+        {
+            <UnpaidUnbilledPatients Mode="TODAY_VISIT"
+                                    DefaultPatientType="IP"
+                                    LockPatientType="true"
+                                    CompactIpEstimateMode="true"
+                                    BillingOnly="true"
+                                    ShowNewBillButton="false"
+                                    SelectOnPatientNameClick="true"
+                                    ShowActions="false"
+                                    OnPatientSelected="HandleIpPatientSelectedAsync"
+                                    OnNewBill="StartNewEstimate" />
+        }
+        else
+        {
+        <!-- ═══ LIST VIEW (Matches Billing Portal Design & Colors) ═══ -->
+        <div class="est-shell">
+            <div class="est-header-card">
+                <div class="est-header-top">
+                    <div class="est-title-group">
+                        <div class="est-title-icon">
+                            <i class="bi bi-file-earmark-ruled"></i>
+                        </div>
+                        <div>
+                            <h1>Estimate Bill</h1>
+                            <p><span class="est-live-dot"></span> Create, manage, and convert patient cost estimates into bills</p>
+                        </div>
+                    </div>
+                    <div class="est-header-actions">
+                        @if (canLogEstimate)
+                        {
+                            <button type="button" class="est-btn est-btn-outline" @onclick="() => OpenLogsModalAsync(null, null)">
+                                <i class="bi bi-clock-history"></i> View Logs
+                            </button>
+                        }
+                    </div>
+                </div>
+
+                <div class="est-stats-grid">
+                    <div class="est-stat-card slate">
+                        <div class="est-stat-icon"><i class="bi bi-files"></i></div>
+                        <div>
+                            <span class="est-stat-label">TOTAL ESTIMATES</span>
+                            <span class="est-stat-value">@totalEstimates</span>
+                        </div>
+                    </div>
+                    <div class="est-stat-card blue">
+                        <div class="est-stat-icon"><i class="bi bi-check2-circle"></i></div>
+                        <div>
+                            <span class="est-stat-label">ACTIVE</span>
+                            <span class="est-stat-value">@estimatesList.Count(e => string.Equals(e.status, "ACTIVE", StringComparison.OrdinalIgnoreCase) && !e.is_expired)</span>
+                        </div>
+                    </div>
+                    <div class="est-stat-card purple">
+                        <div class="est-stat-icon"><i class="bi bi-arrow-repeat"></i></div>
+                        <div>
+                            <span class="est-stat-label">CONVERTED</span>
+                            <span class="est-stat-value">@estimatesList.Count(e => string.Equals(e.status, "CONVERTED", StringComparison.OrdinalIgnoreCase))</span>
+                        </div>
+                    </div>
+                    <div class="est-stat-card sky">
+                        <div class="est-stat-icon"><i class="bi bi-currency-rupee"></i></div>
+                        <div>
+                            <span class="est-stat-label">ESTIMATE VALUE</span>
+                            <span class="est-stat-value">₹@estimatesList.Sum(e => e.totalamount).ToString("N2")</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="est-filter-card">
+                <div class="est-filter-row">
+                    <div class="est-field est-field-date">
+                        <label>FROM DATE</label>
+                        <input type="date" class="est-control" @bind="filterFromDate" @bind:after="OnFilterReloadAsync" />
+                    </div>
+                    <div class="est-field est-field-date">
+                        <label>TO DATE</label>
+                        <input type="date" class="est-control" @bind="filterToDate" @bind:after="OnFilterReloadAsync" />
+                    </div>
+                    <div class="est-field est-field-status">
+                        <label>STATUS</label>
+                        <select class="est-control" @bind="filterStatus" @bind:after="OnFilterReloadAsync">
+                            <option value="ALL">All Statuses</option>
+                            <option value="ACTIVE">Active</option>
+                            <option value="CONVERTED">Converted</option>
+                            <option value="CANCELLED">Cancelled</option>
+                            <option value="EXPIRED">Expired</option>
+                        </select>
+                    </div>
+                    <div class="est-field est-field-search">
+                        <label>SEARCH PATIENT / ESTIMATE NO / MOBILE</label>
+                        <div class="est-search-wrap">
+                            <i class="bi bi-search"></i>
+                            <input type="text" class="est-control" placeholder="Search by Name, Estimate No, Mobile..."
+                                   @bind="filterSearch" @bind:event="oninput" @onkeyup="OnSearchKeyUpAsync" />
+                        </div>
+                    </div>
+                    <div class="est-filter-btns">
+                        <button type="button" class="est-btn est-btn-primary" @onclick="OnFilterReloadAsync" disabled="@loadingList">
+                            <i class="bi bi-arrow-clockwise"></i> Refresh
+                        </button>
+                        <button type="button" class="est-btn est-btn-light" @onclick="ResetFiltersAsync">
+                            <i class="bi bi-arrow-counterclockwise"></i> Reset
+                        </button>
+                    </div>
+                </div>
+
+                <div class="est-quick-range-row">
+                    <div class="est-quick-pills">
+                        <button type="button" class="est-pill @(activeQuickRange == "today" ? "active" : "")" @onclick='() => SetQuickRangeAsync("today")'>
+                            <i class="bi bi-calendar-check"></i> Today
+                        </button>
+                        <button type="button" class="est-pill @(activeQuickRange == "yesterday" ? "active" : "")" @onclick='() => SetQuickRangeAsync("yesterday")'>
+                            Yesterday
+                        </button>
+                        <button type="button" class="est-pill @(activeQuickRange == "7days" ? "active" : "")" @onclick='() => SetQuickRangeAsync("7days")'>
+                            Last 7 Days
+                        </button>
+                        <button type="button" class="est-pill @(activeQuickRange == "month" ? "active" : "")" @onclick='() => SetQuickRangeAsync("month")'>
+                            This Month
+                        </button>
+                    </div>
+                    <span class="est-showing-badge">Showing @estimatesList.Count of @totalEstimates entries</span>
+                </div>
+            </div>
+
+            <div class="est-table-card">
+                <div class="est-table-bar">
+                    <div class="est-table-title">
+                        <i class="bi bi-list-ul"></i>
+                        <span>Estimate Bills</span>
+                    </div>
+                    <span class="est-hint">Double-click a row to open estimate</span>
+                </div>
+
+                <div class="table-responsive">
+                    <table class="est-table">
+                        <thead>
+                            <tr>
+                                <th>ESTIMATE NO</th>
+                                <th>PATIENT DETAILS</th>
+                                <th>DATE</th>
+                                <th>VALID UPTO</th>
+                                <th>DOCTOR</th>
+                                <th>STATUS</th>
+                                <th class="text-end">TOTAL (₹)</th>
+                                <th class="text-end">ADVANCE (₹)</th>
+                                <th class="text-end">BALANCE (₹)</th>
+                                <th class="text-center">ACTIONS</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @if (loadingList)
+                            {
+                                <tr>
+                                    <td colspan="10" class="text-center py-5">
+                                        <span class="spinner-border spinner-border-sm text-primary me-2"></span>
+                                        Loading estimates...
+                                    </td>
+                                </tr>
+                            }
+                            else if (!estimatesList.Any())
+                            {
+                                <tr>
+                                    <td colspan="10" class="text-center py-5 text-muted">
+                                        <i class="bi bi-file-earmark-x fs-2 d-block mb-2 opacity-50"></i>
+                                        No estimate bills found for the selected filters.
+                                    </td>
+                                </tr>
+                            }
+                            else
+                            {
+                                @foreach (var est in estimatesList)
+                                {
+                                    var displayStatus = GetDisplayStatus(est);
+                                    <tr @ondblclick="() => OpenEstimateAsync(est.estimateid)" style="cursor: pointer;">
+                                        <td class="fw-bold text-primary text-nowrap">
+                                            @(string.IsNullOrWhiteSpace(est.estimatesnoprint) ? $"EST-{est.estimateid}" : est.estimatesnoprint)
+                                        </td>
+                                        <td>
+                                            <div class="est-patient-cell">
+                                                <strong>@(string.IsNullOrWhiteSpace(est.name) ? "Walk-in Patient" : est.name)</strong>
+                                                <span>
+                                                    @if (!string.IsNullOrWhiteSpace(est.mobileno))
+                                                    {
+                                                        <i class="bi bi-telephone me-1"></i>@est.mobileno
+                                                    }
+                                                    @if (est.custid.HasValue && est.custid.Value > 0)
+                                                    {
+                                                        <span class="ms-1">#@((long)est.custid.Value)</span>
+                                                    }
+                                                </span>
+                                            </div>
+                                        </td>
+                                        <td class="text-nowrap">@(est.estimatedate == DateTime.MinValue ? "-" : est.estimatedate.ToString("dd-MMM-yyyy"))</td>
+                                        <td class="text-nowrap">@(est.validupto.HasValue ? est.validupto.Value.ToString("dd-MMM-yyyy") : "-")</td>
+                                        <td>@GetDoctorName(est.dcode)</td>
+                                        <td>
+                                            <span class="est-status-badge @displayStatus.ToLowerInvariant()">@displayStatus</span>
+                                        </td>
+                                        <td class="text-end fw-bold">₹@est.totalamount.ToString("N2")</td>
+                                        <td class="text-end text-success fw-semibold">₹@est.available_advance.ToString("N2")</td>
+                                        <td class="text-end fw-bold @(est.balance_payable > 0 ? "text-danger" : "text-success")">₹@est.balance_payable.ToString("N2")</td>
+                                        <td class="text-center text-nowrap" @onclick:stopPropagation="true">
+                                            <button type="button" class="est-icon-btn edit" title="Open / Edit" @onclick="() => OpenEstimateAsync(est.estimateid)">
+                                                <i class="bi bi-pencil-square"></i>
+                                            </button>
+                                            @if (canPrintEstimate)
+                                            {
+                                                <button type="button" class="est-icon-btn print" title="Print Estimate" @onclick="() => PrintEstimateAsync(est.estimateid)">
+                                                    <i class="bi bi-printer"></i>
+                                                </button>
+                                            }
+                                            @if (string.Equals(est.status, "ACTIVE", StringComparison.OrdinalIgnoreCase) && !est.is_expired)
+                                            {
+                                                @if (canCreateEstimate || canEditEstimate)
+                                                {
+                                                    <button type="button" class="est-icon-btn convert" title="Convert to Bill" @onclick="() => OpenConvertModal(est)">
+                                                        <i class="bi bi-arrow-right-circle"></i>
+                                                    </button>
+                                                }
+                                                @if (canDeleteEstimate)
+                                                {
+                                                    <button type="button" class="est-icon-btn cancel" title="Cancel Estimate" @onclick="() => OpenCancelModal(est)">
+                                                        <i class="bi bi-x-circle"></i>
+                                                    </button>
+                                                }
+                                            }
+                                            @if (canLogEstimate)
+                                            {
+                                                <button type="button" class="est-icon-btn logs" title="View Logs" @onclick="() => OpenLogsModalAsync(est.estimateid, est.estimatesnoprint)">
+                                                    <i class="bi bi-clock-history"></i>
+                                                </button>
+                                            }
+                                        </td>
+                                    </tr>
+                                }
+                            }
+                        </tbody>
+                    </table>
+                </div>
+
+                @if (totalEstimates > pageSize)
+                {
+                    <div class="est-pagination">
+                        <span>Page @currentPage of @TotalPages (@totalEstimates records)</span>
+                        <div class="d-flex gap-1">
+                            <button type="button" class="est-page-btn" disabled="@(currentPage <= 1)" @onclick="() => ChangePageAsync(currentPage - 1)">
+                                <i class="bi bi-chevron-left"></i>
+                            </button>
+                            <button type="button" class="est-page-btn" disabled="@(currentPage >= TotalPages)" @onclick="() => ChangePageAsync(currentPage + 1)">
+                                <i class="bi bi-chevron-right"></i>
+                            </button>
+                        </div>
+                    </div>
+                }
+            </div>
+        </div>
+        }
+    }
+    else
+    {
+        <!-- ═══ ESTIMATE EDITOR VIEW (Exact Billing Portal Position & Alignment) ═══ -->
+        <div class="est-shell est-editor-shell">
+            <!-- Top Patient Card -->
+            <div class="est-card est-patient-top-card">
+                <div class="est-top-bar-row">
+                    <div class="est-top-controls">
+                        <div class="est-field est-field-branch">
+                            <label>Branch</label>
+                            <select class="est-control" @bind="formModel.enteredbhcode" @bind:after="OnBranchChanged">
+                                <option value="0">Select Branch</option>
+                                @foreach (var bh in branchesList)
+                                {
+                                    <option value="@bh.bh_code">@bh.name</option>
+                                }
+                            </select>
+                        </div>
+                        <div class="est-field est-field-counter">
+                            <label>Counter</label>
+                            <select class="est-control" @bind="selectedCounterCode">
+                                <option value="0">Select Counter</option>
+                                @foreach (var c in GetFilteredCounters())
+                                {
+                                    <option value="@((int)c.cntcode)">@c.name</option>
+                                }
+                            </select>
+                        </div>
+                        <label class="est-inline-check" @onclick="() => showTodayIpModal = true">
+                            <input type="checkbox" checked="@showTodayIpModal" readonly />
+                            <span>Today visit (IP)</span>
+                        </label>
+                    </div>
+
+                    <div class="est-patient-search-box">
+                        <label>Search Mobile / UID</label>
+                        <div class="est-search-with-plus">
+                            <div class="est-autocomplete-wrap flex-1">
+                                <input type="text" class="est-control" placeholder="Search Patient Name or Mobile..."
+                                       value="@patientSearchQuery"
+                                       @oninput="OnPatientSearchInput"
+                                       @onfocus="() => { if (searchedPatients.Any()) showPatientDropdown = true; }" />
+                                @if (showPatientDropdown && searchedPatients.Any())
+                                {
+                                    <div class="est-dropdown">
+                                        @foreach (var pat in searchedPatients)
+                                        {
+                                            <div class="est-dropdown-item" @onclick="() => SelectCustomer(pat)">
+                                                <div>
+                                                    <strong>@(string.IsNullOrWhiteSpace(pat.namewithinitials) ? pat.name : pat.namewithinitials)</strong>
+                                                    <small class="text-muted ms-1">CUST-@pat.custid</small>
+                                                </div>
+                                                <small class="est-indigo-text">@pat.mobile</small>
+                                            </div>
+                                        }
+                                    </div>
+                                }
+                            </div>
+                            <button type="button" class="est-plus-patient-btn" title="New / Edit Walk-in Patient" @onclick="ToggleWalkInEdit">
+                                <i class="bi bi-person-plus-fill"></i>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Compact Patient Summary Strip (Matches Billing Portal) -->
+                <div class="est-patient-summary-strip">
+                    <div class="est-summary-col est-col-name">
+                        <span class="est-summary-lbl">PATIENT NAME</span>
+                        <span class="est-summary-val">@(string.IsNullOrWhiteSpace(formModel.patient_name) ? "-" : formModel.patient_name)</span>
+                    </div>
+                    <div class="est-summary-col">
+                        <span class="est-summary-lbl">UHID</span>
+                        <span class="est-summary-val est-indigo-text">@GetDisplayedEstimateUhid()</span>
+                    </div>
+                    <div class="est-summary-col est-col-ip">
+                        <span class="est-summary-lbl">IP ID</span>
+                        <span class="est-summary-val">@(string.IsNullOrWhiteSpace(selectedIpNo) ? "-" : selectedIpNo)</span>
+                    </div>
+                    <div class="est-summary-col">
+                        <span class="est-summary-lbl">MOBILE NUMBER</span>
+                        <span class="est-summary-val">@(string.IsNullOrWhiteSpace(formModel.mobileno) ? "-" : formModel.mobileno)</span>
+                    </div>
+                    <div class="est-summary-col">
+                        <span class="est-summary-lbl">DATE OF BIRTH</span>
+                        <span class="est-summary-val">@(selectedDob.HasValue ? selectedDob.Value.ToString("MM-dd-yyyy") : "-")</span>
+                    </div>
+                    <div class="est-summary-col">
+                        <span class="est-summary-lbl">GENDER</span>
+                        <span class="est-summary-val">@(string.IsNullOrWhiteSpace(formModel.gender) ? "-" : formModel.gender)</span>
+                    </div>
+                    <div class="est-summary-col">
+                        <span class="est-summary-lbl">AGE</span>
+                        <span class="est-summary-val">@(string.IsNullOrWhiteSpace(formModel.ageyears) ? "-" : formModel.ageyears)</span>
+                    </div>
+                    <div class="est-summary-menu-wrap">
+                        <button type="button" class="est-dots-btn" title="Edit Patient Details" @onclick="ToggleWalkInEdit">
+                            <i class="bi bi-three-dots-vertical"></i>
+                        </button>
+                    </div>
+                </div>
+
+                @if (showWalkInEdit && !IsReadOnly)
+                {
+                    <div class="est-patient-edit-strip">
+                        <div class="est-field est-strip-name">
+                            <label>PATIENT NAME <span class="text-danger">*</span></label>
+                            <input type="text" class="est-control" placeholder="Enter patient name" @bind="formModel.patient_name" />
+                        </div>
+                        <div class="est-field est-strip-mobile">
+                            <label>MOBILE NUMBER</label>
+                            <input type="text" class="est-control" placeholder="10-digit mobile" @bind="formModel.mobileno" />
+                        </div>
+                        <div class="est-field est-strip-gender">
+                            <label>GENDER</label>
+                            <select class="est-control" @bind="formModel.gender">
+                                <option value="">-</option>
+                                <option value="Male">Male</option>
+                                <option value="Female">Female</option>
+                                <option value="Child">Child</option>
+                                <option value="Other">Other</option>
+                            </select>
+                        </div>
+                        <div class="est-field est-strip-age">
+                            <label>AGE</label>
+                            <input type="text" class="est-control" placeholder="Age" @bind="formModel.ageyears" />
+                        </div>
+                        <button type="button" class="est-btn est-btn-primary est-strip-done-btn" @onclick="() => showWalkInEdit = false">
+                            Done
+                        </button>
+                    </div>
+                }
+            </div>
+
+            <!-- Main Two-Column Billing Layout -->
+            <div class="est-editor-grid">
+                <div class="est-editor-left">
+                    <!-- Doctor & Remarks -->
+                    <div class="est-card est-meta-card">
+                        <div class="est-meta-row">
+                            <div class="est-field flex-1">
+                                <label>Consultant Doctor</label>
+                                <select class="est-control" @bind="formModel.dcode" disabled="@IsReadOnly">
+                                    <option value="">-- Direct / Walk-in --</option>
+                                    @foreach (var doc in doctorsList)
+                                    {
+                                        <option value="@doc.dcode">Dr. @(string.IsNullOrWhiteSpace(doc.name) ? doc.doctorfullname ?? "Doctor" : doc.name)</option>
+                                    }
+                                </select>
+                            </div>
+                            <div class="est-field flex-1">
+                                <label>Remarks</label>
+                                <input type="text" class="est-control" placeholder="Enter notes or instructions..." @bind="formModel.remarks" disabled="@IsReadOnly" />
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Test Search, Amount, Unbilled Charges & Line Items Grid (Exact Billing Portal Format) -->
+                    <div class="est-card est-items-card">
+                        @if (!IsReadOnly)
+                        {
+                            <div class="est-search-test-wrap">
+                                <label class="est-search-test-label">Search by Test Name / Short Code...</label>
+                                <div class="est-search-test-row">
+                                    <div class="est-autocomplete-wrap flex-1">
+                                        <input type="text" class="est-control est-billing-input" placeholder="Type test name or short code (e.g. CBC)..."
+                                               value="@itemSearchQuery"
+                                               @oninput="OnItemSearchInput"
+                                               @onkeydown="OnTestSearchKeyDown" />
+                                        @if (showTestDropdown && filteredTests.Any())
+                                        {
+                                            <div class="est-dropdown">
+                                                @for (int i = 0; i < filteredTests.Count; i++)
+                                                {
+                                                    var tmIdx = i;
+                                                    var t = filteredTests[i];
+                                                    <div class="est-dropdown-item @(tmIdx == activeTestIndex ? "active-focused" : "")"
+                                                         @onclick="() => AddTestItem(t)"
+                                                         @onmouseover="() => activeTestIndex = tmIdx">
+                                                        <div>
+                                                            <strong>@t.name</strong>
+                                                        </div>
+                                                        <span class="est-dropdown-price">₹ @GetTestRate(t).ToString("F2")</span>
+                                                    </div>
+                                                }
+                                            </div>
+                                        }
+                                    </div>
+                                    <input type="number" class="est-control est-billing-input est-quick-amt-input"
+                                           min="0.01" step="0.01" placeholder="Amount (₹)" aria-label="Test amount"
+                                           @bind="newItemRate" @bind:event="oninput" @onkeydown="OnQuickAmountKeyDown" />
+                                    @if (formModel.ip_id.HasValue || (formModel.custid.HasValue && formModel.custid.Value > 0))
+                                    {
+                                        <button type="button" class="est-unbilled-btn" @onclick="OpenUnbilledModalAsync" disabled="@loadingUnbilled">
+                                            <i class="bi bi-clock-history"></i>
+                                            @if (loadingUnbilled || !unbilledChargesLoaded)
+                                            {
+                                                <span>Unbilled Charges</span>
+                                            }
+                                            else
+                                            {
+                                                <span>Unbilled Charges (@UnaddedUnbilledCount)</span>
+                                            }
+                                        </button>
+                                    }
+                                </div>
+                            </div>
+                        }
+
+                        <div class="est-line-table-wrap">
+                            <table class="est-line-table">
+                                <thead>
+                                    <tr>
+                                        <th style="width: 52px;">S.NO</th>
+                                        <th>TEST DETAILS</th>
+                                        <th style="width: 72px;" class="text-center">QTY</th>
+                                        <th style="width: 112px;" class="text-end">BASE AMOUNT</th>
+                                        <th style="width: 76px;" class="text-end">DIS %</th>
+                                        <th style="width: 108px;" class="text-end">DISCOUNT (₹)</th>
+                                        <th style="width: 108px;" class="text-end">TOTAL AMT</th>
+                                        @if (!IsReadOnly)
+                                        {
+                                            <th style="width: 68px;" class="text-center">ACTION</th>
+                                        }
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @if (!formModel.items.Any())
+                                    {
+                                        <tr>
+                                            <td colspan="@(IsReadOnly ? 7 : 8)" class="est-empty-tests">
+                                                No tests selected. Search and select a test above to add.
+                                            </td>
+                                        </tr>
+                                    }
+                                    else
+                                    {
+                                        @for (int i = 0; i < formModel.items.Count; i++)
+                                        {
+                                            var idx = i;
+                                            var row = formModel.items[idx];
+                                            <tr>
+                                                <td class="fw-bold text-center">@(idx + 1)</td>
+                                                <td class="fw-semibold text-dark">@row.item_name</td>
+                                                <td>
+                                                    <input type="number" step="1" min="1" class="est-cell-input text-center"
+                                                           value="@row.qty" disabled="@IsReadOnly"
+                                                           @onchange="e => OnRowQtyChanged(row, e)" />
+                                                </td>
+                                                <td>
+                                                    <input type="number" step="0.01" min="0" class="est-cell-input text-end"
+                                                           value="@row.unit_rate" disabled="@IsReadOnly"
+                                                           @onchange="e => OnRowRateChanged(row, e)" />
+                                                </td>
+                                                <td>
+                                                    <input type="number" step="0.01" min="0" max="100" class="est-cell-input text-end"
+                                                           value="@row.discountper" disabled="@IsReadOnly"
+                                                           @onchange="e => OnRowDiscPerChanged(row, e)" />
+                                                </td>
+                                                <td>
+                                                    <input type="number" step="0.01" min="0" class="est-cell-input text-end"
+                                                           value="@row.discount" disabled="@IsReadOnly"
+                                                           @onchange="e => OnRowDiscAmtChanged(row, e)" />
+                                                </td>
+                                                <td class="text-end fw-bold est-indigo-text">₹ @row.amount.ToString("F2")</td>
+                                                @if (!IsReadOnly)
+                                                {
+                                                    <td class="text-center">
+                                                        <button type="button" class="est-icon-btn cancel" title="Remove" @onclick="() => RemoveItem(idx)">
+                                                            <i class="bi bi-x-lg"></i>
+                                                        </button>
+                                                    </td>
+                                                }
+                                            </tr>
+                                        }
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- Right Summary Panel (Exact Billing Portal Position & Flush Total Bar) -->
+                <div class="est-editor-right">
+                    <div class="est-card est-serial-card">
+                        <div class="est-serial-row">
+                            <span>ESTIMATE NO.</span>
+                            <strong>@(currentEstimate != null && !string.IsNullOrWhiteSpace(currentEstimate.estimatesnoprint) ? currentEstimate.estimatesnoprint : (currentEstimate != null ? $"EST-{currentEstimate.estimateid}" : "NEW ESTIMATE"))</strong>
+                        </div>
+                        <div class="est-serial-row">
+                            <span>ESTIMATE DATE</span>
+                            <strong>@FormatEstimateDateIst(currentEstimate?.estimatedate)</strong>
+                        </div>
+                        <div class="est-serial-row">
+                            <span>VALID DAYS</span>
+                            <input type="number" min="1" max="365" class="est-cell-input est-valid-inline text-end" @bind="formModel.validdays" disabled="@IsReadOnly" />
+                        </div>
+                        @if (currentEstimate != null)
+                        {
+                            <div class="est-serial-row">
+                                <span>STATUS</span>
+                                <span class="est-status-badge @GetDisplayStatus(currentEstimate).ToLowerInvariant()">@GetDisplayStatus(currentEstimate)</span>
+                            </div>
+                        }
+                    </div>
+
+                    <div class="est-card est-summary-card-flush">
+                        <div class="est-summary-body">
+                            <div class="est-concession-inline">
+                                <span class="est-concession-lbl">GENERAL CONCESSION <i class="bi bi-info-circle est-indigo-text"></i></span>
+                                <div class="est-concession-vals">
+                                    <input type="number" step="0.01" min="0" max="100" class="est-conc-input text-end"
+                                           value="@generalDiscountPer" disabled="@IsReadOnly"
+                                           @onchange="OnGeneralDiscPerChanged" />
+                                    <small>%</small>
+                                    <input type="number" step="0.01" min="0" class="est-conc-input text-end"
+                                           value="@generalDiscountAmt" disabled="@IsReadOnly"
+                                           @onchange="OnGeneralDiscAmtChanged" />
+                                    <small>VAL</small>
+                                </div>
+                            </div>
+
+                            <div class="est-dashed-sep"></div>
+
+                            <div class="est-concession-inline">
+                                <span class="est-concession-lbl">REFERRAL CONCESSION <i class="bi bi-info-circle est-indigo-text"></i></span>
+                                <div class="est-concession-vals">
+                                    <input type="number" step="0.01" min="0" max="100" class="est-conc-input text-end"
+                                           value="@referralDiscountPer" disabled="@IsReadOnly"
+                                           @onchange="OnReferralDiscPerChanged" />
+                                    <small>%</small>
+                                    <input type="number" step="0.01" min="0" class="est-conc-input text-end"
+                                           value="@referralDiscountAmt" disabled="@IsReadOnly"
+                                           @onchange="OnReferralDiscAmtChanged" />
+                                    <small>VAL</small>
+                                </div>
+                            </div>
+
+                            <div class="est-field">
+                                <label>REFERRAL CONCESSION REASON</label>
+                                <input type="text" class="est-control" placeholder="Who approved and why?"
+                                       @bind="formModel.referral_concession_reason" disabled="@IsReadOnly" />
+                            </div>
+
+                            @if (availableAdvance > 0 || (currentEstimate?.available_advance ?? 0) > 0)
+                            {
+                                <div class="est-adv-row">
+                                    <span>AVAILABLE ADVANCE</span>
+                                    <strong class="text-success">₹@EffectiveAdvance.ToString("N2")</strong>
+                                </div>
+                                <div class="est-adv-row balance">
+                                    <span>BALANCE PAYABLE</span>
+                                    <strong>₹@BalancePayable.ToString("N2")</strong>
+                                </div>
+                            }
+                        </div>
+
+                        <div class="est-total-flush-bar">
+                            <span>TOTAL ESTIMATE AMOUNT</span>
+                            <strong>₹ @NetEstimateTotal.ToString("F2")</strong>
+                        </div>
+                    </div>
+
+                    @if (justSavedEstimate && currentEstimate != null && currentEstimate.estimateid > 0)
+                    {
+                        bool showConvertAfterSave = string.Equals(currentEstimate.status, "ACTIVE", StringComparison.OrdinalIgnoreCase) &&
+                                                    !currentEstimate.is_expired &&
+                                                    (canCreateEstimate || canEditEstimate);
+                        <div class="est-bottom-actions">
+                            @if (showConvertAfterSave)
+                            {
+                                <button type="button" class="est-btn est-btn-success" @onclick="() => OpenConvertModal(currentEstimate!)">
+                                    <i class="bi bi-check2-circle"></i> Convert to Bill
+                                </button>
+                            }
+                            @if (canPrintEstimate)
+                            {
+                                <button type="button" class="est-btn est-btn-save" @onclick="() => PrintEstimateAsync(currentEstimate.estimateid)" disabled="@printingEstimate">
+                                    <i class="bi bi-printer"></i> @(printingEstimate ? "Loading..." : "Print")
+                                </button>
+                            }
+                        </div>
+                    }
+                    else
+                    {
+                        bool showSaveOrUpdate = !IsReadOnly && ((formModel.estimateid.HasValue && formModel.estimateid.Value > 0) ? canEditEstimate : canCreateEstimate);
+                        @if (showSaveOrUpdate)
+                        {
+                            <div class="est-bottom-actions">
+                                <button type="button" class="est-btn est-btn-clear" @onclick="ClearEditorForm">
+                                    <i class="bi bi-arrow-counterclockwise"></i> Clear
+                                </button>
+                                <button type="button" class="est-btn est-btn-save" @onclick="SaveEstimateAsync" disabled="@savingEstimate">
+                                    @if (savingEstimate)
+                                    {
+                                        <span class="spinner-border spinner-border-sm me-1"></span>
+                                    }
+                                    else
+                                    {
+                                        <i class="bi bi-save"></i>
+                                    }
+                                    @(formModel.estimateid.HasValue && formModel.estimateid.Value > 0 ? "Update Estimate" : "Save Estimate")
+                                </button>
+                            </div>
+                        }
+                    }
+                </div>
+            </div>
+        </div>
+    }
+</div>
+
+@* ── Unbilled Charges Modal (Card UI Matching Billing Portal) ── *@
+@if (showUnbilledModal)
+{
+    <div class="est-modal-backdrop">
+        <div class="est-modal-card est-uc-modal" @onclick:stopPropagation="true">
+            <div class="est-uc-head">
+                <h5><i class="bi bi-clock-history"></i> UNBILLED CHARGES / PENDING COPAY</h5>
+                <button type="button" class="est-modal-close" @onclick="() => showUnbilledModal = false">&times;</button>
+            </div>
+            <div class="est-uc-body">
+                <div class="est-uc-tabs">
+                    <span class="est-uc-tab active">Visit Charges (@unbilledCharges.Count)</span>
+                </div>
+                <div class="est-uc-toolbar">
+                    <span></span>
+                    @if (UnaddedUnbilledCount > 0)
+                    {
+                        <button type="button" class="est-uc-addall-btn" @onclick="ImportAllUnbilledCharges">
+                            Add All (@UnaddedUnbilledCount)
+                        </button>
+                    }
+                </div>
+
+                @if (loadingUnbilled)
+                {
+                    <div class="text-center py-4">
+                        <span class="spinner-border spinner-border-sm text-primary me-2"></span> Loading unbilled charges...
+                    </div>
+                }
+                else if (!unbilledCharges.Any())
+                {
+                    <div class="text-center py-4 text-muted">
+                        <i class="bi bi-check2-circle fs-2 d-block mb-2 opacity-50"></i>
+                        No unbilled charges found for this patient.
+                    </div>
+                }
+                else
+                {
+                    <div class="est-uc-list">
+                        @foreach (var uc in unbilledCharges)
+                        {
+                            var alreadyAdded = IsUnbilledChargeAdded(uc);
+                            var chargeType = NormalizeChargeType(uc.entrytype);
+                            var label = string.IsNullOrWhiteSpace(uc.particulars) ? (uc.item_name ?? chargeType) : uc.particulars;
+                            <div class="est-uc-item">
+                                <div class="est-uc-item-info">
+                                    <div class="est-uc-item-title">@label.ToUpperInvariant()</div>
+                                    <div class="est-uc-item-meta">
+                                        Type: <span class="est-uc-accent">@chargeType</span>
+                                        <span class="est-uc-sep">|</span>
+                                        Particulars: <span class="est-uc-accent">@label.ToUpperInvariant()</span>
+                                        <span class="est-uc-sep">|</span>
+                                        Qty: <strong>@((uc.quantity ?? 1).ToString("0.##"))</strong>
+                                    </div>
+                                    <div class="est-uc-item-date">
+                                        Date: <strong>@(uc.chargedate.HasValue ? uc.chargedate.Value.ToString("dd-MM-yyyy") : "-")</strong>
+                                    </div>
+                                </div>
+                                <div class="est-uc-item-right">
+                                    <div class="est-uc-amount">₹ @((uc.amount ?? 0).ToString("F2"))</div>
+                                    @if (alreadyAdded)
+                                    {
+                                        <span class="est-status-badge active">Added</span>
+                                    }
+                                    else
+                                    {
+                                        <button type="button" class="est-uc-add-btn" @onclick="() => AddUnbilledChargeToEstimate(uc)">
+                                            Add to Grid
+                                        </button>
+                                    }
+                                </div>
+                            </div>
+                        }
+                    </div>
+                }
+            </div>
+        </div>
+    </div>
+}
+
+@* ── Today's IP Patients Modal (from Editor) ── *@
+@if (showTodayIpModal)
+{
+    <UnpaidUnbilledPatients Mode="TODAY_VISIT"
+                            DefaultPatientType="IP"
+                            LockPatientType="true"
+                            BillingOnly="true"
+                            IsModal="true"
+                            ShowActions="false"
+                            SelectOnPatientNameClick="true"
+                            OnClose="() => showTodayIpModal = false"
+                            OnPatientSelected="HandleIpPatientSelectedAsync" />
+}
+
+@* ── Cancel Estimate Modal ── *@
+@if (showCancelModal && actionTargetEstimate != null)
+{
+    <div class="est-modal-backdrop" @onclick="() => showCancelModal = false">
+        <div class="est-modal-card" @onclick:stopPropagation="true">
+            <div class="est-modal-head">
+                <h5><i class="bi bi-x-circle text-danger me-2"></i>Cancel Estimate</h5>
+                <button type="button" class="est-modal-close" @onclick="() => showCancelModal = false">&times;</button>
+            </div>
+            <div class="est-modal-body">
+                <p class="text-muted small mb-2">
+                    Estimate: <strong>@(string.IsNullOrWhiteSpace(actionTargetEstimate.estimatesnoprint) ? $"EST-{actionTargetEstimate.estimateid}" : actionTargetEstimate.estimatesnoprint)</strong>
+                    — @(actionTargetEstimate.name ?? "Walk-in Patient")
+                </p>
+                <div class="est-field">
+                    <label>Cancel Reason <span class="text-danger">*</span></label>
+                    <textarea class="est-control est-textarea" rows="3" placeholder="e.g., Patient postponed" @bind="cancelReason"></textarea>
+                </div>
+            </div>
+            <div class="est-modal-foot">
+                <button type="button" class="est-btn est-btn-light" @onclick="() => showCancelModal = false">Close</button>
+                <button type="button" class="est-btn est-btn-danger" @onclick="ConfirmCancelEstimateAsync" disabled="@processingAction">
+                    @(processingAction ? "Cancelling..." : "Confirm Cancel")
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+@* ── Convert to Bill Modal ── *@
+@if (showConvertModal && actionTargetEstimate != null)
+{
+    <div class="est-modal-backdrop" @onclick="() => showConvertModal = false">
+        <div class="est-modal-card" @onclick:stopPropagation="true">
+            <div class="est-modal-head">
+                <h5><i class="bi bi-arrow-right-circle text-success me-2"></i>Convert Estimate to Bill</h5>
+                <button type="button" class="est-modal-close" @onclick="() => showConvertModal = false">&times;</button>
+            </div>
+            <div class="est-modal-body d-flex flex-column gap-3">
+                <div class="est-convert-banner">
+                    <div>
+                        <small>Estimate</small>
+                        <strong>@(string.IsNullOrWhiteSpace(actionTargetEstimate.estimatesnoprint) ? $"EST-{actionTargetEstimate.estimateid}" : actionTargetEstimate.estimatesnoprint)</strong>
+                    </div>
+                    <div class="text-end">
+                        <small>Total Amount</small>
+                        <strong class="text-primary">₹@actionTargetEstimate.totalamount.ToString("N2")</strong>
+                    </div>
+                </div>
+                <div class="row g-2">
+                    <div class="col-6">
+                        <div class="est-field">
+                            <label>Branch</label>
+                            <select class="est-control" @bind="convertBranchCode">
+                                @foreach (var bh in branchesList)
+                                {
+                                    <option value="@bh.bh_code">@bh.name</option>
+                                }
+                            </select>
+                        </div>
+                    </div>
+                    <div class="col-6">
+                        <div class="est-field">
+                            <label>Counter</label>
+                            <select class="est-control" @bind="convertCounterCode">
+                                @foreach (var c in allCounters.Where(c => !c.deleted && (convertBranchCode <= 0 || c.bhcode == convertBranchCode)))
+                                {
+                                    <option value="@((int)c.cntcode)">@c.name</option>
+                                }
+                            </select>
+                        </div>
+                    </div>
+                    <div class="col-6">
+                        <div class="est-field">
+                            <label>Paid Amount (₹)</label>
+                            <input type="number" step="0.01" min="0" class="est-control" @bind="convertPaidAmount" />
+                        </div>
+                    </div>
+                    <div class="col-6">
+                        <div class="est-field">
+                            <label>Collection Type</label>
+                            <select class="est-control" @bind="convertCollectionType">
+                                <option value="CASH">CASH</option>
+                                <option value="CARD">CARD</option>
+                                <option value="UPI">UPI</option>
+                                @foreach (var pm in paymodesList)
+                                {
+                                    if (!string.IsNullOrWhiteSpace(pm.name) &&
+                                        !pm.name.Equals("CASH", StringComparison.OrdinalIgnoreCase) &&
+                                        !pm.name.Equals("CARD", StringComparison.OrdinalIgnoreCase) &&
+                                        !pm.name.Equals("UPI", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        <option value="@pm.name.ToUpperInvariant()">@pm.name</option>
+                                    }
+                                }
+                            </select>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="est-modal-foot">
+                <button type="button" class="est-btn est-btn-light" @onclick="() => showConvertModal = false">Close</button>
+                <button type="button" class="est-btn est-btn-success" @onclick="ConfirmConvertEstimateAsync" disabled="@processingAction">
+                    @(processingAction ? "Converting..." : "Convert to Bill")
+                </button>
+            </div>
+        </div>
+    </div>
+}
+
+@* ── Logs Modal ── *@
+@if (showLogsModal)
+{
+    <div class="est-modal-backdrop">
+        <div class="est-modal-card est-modal-lg" @onclick:stopPropagation="true">
+            <div class="est-modal-head">
+                <h5><i class="bi bi-clock-history text-primary me-2"></i>@(logsEstimateId.HasValue ? $"{(string.IsNullOrWhiteSpace(logsEstimateNo) ? $"EST-{logsEstimateId.Value}" : logsEstimateNo)} Logs" : "All Estimate Logs")</h5>
+                <button type="button" class="est-modal-close" @onclick="() => showLogsModal = false">&times;</button>
+            </div>
+            <div class="est-modal-body">
+                @if (loadingLogs)
+                {
+                    <div class="text-center py-4">
+                        <span class="spinner-border spinner-border-sm text-primary me-2"></span> Loading logs...
+                    </div>
+                }
+                else if (!estimateLogs.Any())
+                {
+                    <div class="text-center py-4 text-muted">No logs found.</div>
+                }
+                else
+                {
+                    <div class="table-responsive" style="max-height: 420px;">
+                        <table class="est-table">
+                            <thead>
+                                <tr>
+                                    <th>DATE &amp; TIME</th>
+                                    <th>ESTIMATE NO</th>
+                                    <th>ACTION</th>
+                                    <th>STATUS</th>
+                                    <th>USER</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var log in estimateLogs)
+                                {
+                                    var estNoDisplay = !string.IsNullOrWhiteSpace(logsEstimateNo)
+                                        ? logsEstimateNo
+                                        : estimatesList.FirstOrDefault(e => e.estimateid == log.estimateid)?.estimatesnoprint
+                                            ?? (log.estimateid.HasValue ? $"EST-{log.estimateid.Value}" : "-");
+                                    <tr>
+                                        <td class="text-nowrap">@FormatLogIst(log.created_at)</td>
+                                        <td class="text-nowrap fw-semibold est-indigo-text">@estNoDisplay</td>
+                                        <td class="fw-bold">@(log.action ?? "-")</td>
+                                        <td>
+                                            @if (string.IsNullOrWhiteSpace(log.old_status) && !string.IsNullOrWhiteSpace(log.new_status))
+                                            {
+                                                <span>@log.new_status</span>
+                                            }
+                                            else if (!string.IsNullOrWhiteSpace(log.old_status) || !string.IsNullOrWhiteSpace(log.new_status))
+                                            {
+                                                <span>@(log.old_status ?? "-") → @(log.new_status ?? "-")</span>
+                                            }
+                                            else
+                                            {
+                                                <span>-</span>
+                                            }
+                                        </td>
+                                        <td>@GetLogUserDisplay(log)</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+            </div>
+        </div>
+    </div>
+}
+}
+
+@code {
+    [Parameter] public long? EstimateIdParam { get; set; }
+    [Parameter] public bool ListOnlyMode { get; set; } = false;
+
+    private bool showEditor = false;
+    private bool justSavedEstimate = false;
+    private bool showTodayIpList = true;
+    private bool showTodayIpModal = false;
+    private bool showWalkInEdit = false;
+    private bool showUnbilledModal = false;
+    private bool loadingUnbilled = false;
+    private bool unbilledChargesLoaded = false;
+    private bool printingEstimate = false;
+    private bool loadingList = false;
+    private string selectedIpNo = "";
+    private string selectedTenantCustCode = "";
+    private decimal selectedTenantCustCodeForId = 0;
+    private Dictionary<decimal, string> tenantCustCodeCache = new();
+    private DateTime? selectedDob;
+    private List<UnbilledChargeSummary> unbilledCharges = new();
+    private int UnaddedUnbilledCount => unbilledCharges.Count(uc => !IsUnbilledChargeAdded(uc));
+    private bool savingEstimate = false;
+    private bool processingAction = false;
+    private bool loadingLogs = false;
+
+    // Session
+    private int activeUserCode = 0;
+    private int selectedCounterCode = 0;
+
+    // Masters
+    private List<Booking.Models.BranchModel> branchesList = new();
+    private List<CounterMasterModel> allCounters = new();
+    private List<DoctorMasterModel> doctorsList = new();
+    private List<PaymodeMasterModel> paymodesList = new();
+    private List<test_master> allTests = new();
+    private List<CustomerModel> allCustomersCache = new();
+    private bool isCustomersCacheLoaded = false;
+
+    // List filters
+    private DateTime? filterFromDate = new DateTime(DateTime.UtcNow.ToIndianTime().Year, DateTime.UtcNow.ToIndianTime().Month, 1);
+    private DateTime? filterToDate = DateTime.UtcNow.ToIndianTime().Date;
+    private string filterStatus = "ALL";
+    private string filterSearch = "";
+    private string activeQuickRange = "month";
+    private int currentPage = 1;
+    private int pageSize = 20;
+    private int totalEstimates = 0;
+    private List<HmsEstimateMaster> estimatesList = new();
+    private int TotalPages => Math.Max(1, (int)Math.Ceiling((double)totalEstimates / pageSize));
+
+    // Editor state
+    private SaveHmsEstimateRequest formModel = new() { validdays = 15, enteredbhcode = 1 };
+    private HmsEstimateMaster? currentEstimate;
+    private decimal generalDiscountPer = 0;
+    private decimal generalDiscountAmt = 0;
+    private decimal referralDiscountPer = 0;
+    private decimal referralDiscountAmt = 0;
+    private double availableAdvance = 0;
+
+    private bool IsReadOnly =>
+        justSavedEstimate ||
+        (currentEstimate != null &&
+        (!string.Equals(currentEstimate.status, "ACTIVE", StringComparison.OrdinalIgnoreCase) || currentEstimate.is_expired));
+
+    // Search/add item
+    private string newItemChargeType = "SERVICE";
+    private string itemSearchQuery = "";
+    private decimal newItemRate = 0;
+    private decimal newItemQty = 1;
+    private bool showTestDropdown = false;
+    private int activeTestIndex = -1;
+    private List<test_master> filteredTests = new();
+
+    // Patient search
+    private string patientSearchQuery = "";
+    private bool showPatientDropdown = false;
+    private List<CustomerModel> searchedPatients = new();
+    private CancellationTokenSource? _patientSearchCts;
+
+    // Modals
+    private bool showCancelModal = false;
+    private bool showConvertModal = false;
+    private bool showLogsModal = false;
+    private HmsEstimateMaster? actionTargetEstimate;
+    private string cancelReason = "";
+    private int convertBranchCode = 1;
+    private int convertCounterCode = 1;
+    private double convertPaidAmount = 0;
+    private string convertCollectionType = "CASH";
+    private long? logsEstimateId;
+    private string? logsEstimateNo;
+    private List<HmsEstimateLogItem> estimateLogs = new();
+    private Dictionary<int, string> userNamesByCode = new();
+    private bool userNamesLoaded = false;
+
+    // User Rights (IP Patient list: View/Create/Edit/Delete/Print/Log; Estimate Bills List: View)
+    private bool canViewEstimate = true;
+    private bool canCreateEstimate = true;
+    private bool canEditEstimate = true;
+    private bool canDeleteEstimate = true;
+    private bool canPrintEstimate = true;
+    private bool canLogEstimate = true;
+    private bool canViewEstimateList = true;
+
+    private decimal GrossTotal => formModel.items.Sum(i => Math.Max(0, i.amount));
+    private decimal NetEstimateTotal => Math.Max(0, GrossTotal - generalDiscountAmt - referralDiscountAmt);
+    private double EffectiveAdvance => availableAdvance > 0 ? availableAdvance : (currentEstimate?.available_advance ?? 0);
+    private double BalancePayable => Math.Max(0, (double)NetEstimateTotal - EffectiveAdvance);
+
+    protected override void OnInitialized()
+    {
+        RoleService.OnPermissionsChanged += HandlePermissionsChanged;
+        EvaluateRights();
+        showTodayIpList = !ListOnlyMode;
+    }
+
+    protected override void OnParametersSet()
+    {
+        if (ListOnlyMode)
+        {
+            showTodayIpList = false;
+        }
+        else if (!EstimateIdParam.HasValue && !showEditor)
+        {
+            showTodayIpList = true;
+        }
+    }
+
+    private void EvaluateRights()
+    {
+        bool isAdmin = Booking.Helpers.UserPermissionHelper.IsAdmin(null, TenantState);
+        if (isAdmin)
+        {
+            canViewEstimate = true;
+            canCreateEstimate = true;
+            canEditEstimate = true;
+            canDeleteEstimate = true;
+            canPrintEstimate = true;
+            canLogEstimate = true;
+            canViewEstimateList = true;
+            return;
+        }
+
+        canCreateEstimate = RoleService.HasPermission(1123) ||
+                            RoleService.HasAction("Billing Portal", "IP Patient list", "Create") ||
+                            TenantState.HasActionRight("Billing Portal", "IP Patient list", "Create");
+        canEditEstimate = RoleService.HasPermission(1124) ||
+                          RoleService.HasAction("Billing Portal", "IP Patient list", "Edit") ||
+                          TenantState.HasActionRight("Billing Portal", "IP Patient list", "Edit");
+        canDeleteEstimate = RoleService.HasPermission(1125) ||
+                            RoleService.HasAction("Billing Portal", "IP Patient list", "Delete") ||
+                            TenantState.HasActionRight("Billing Portal", "IP Patient list", "Delete");
+        canPrintEstimate = RoleService.HasPermission(1126) ||
+                           RoleService.HasAction("Billing Portal", "IP Patient list", "Print") ||
+                           TenantState.HasActionRight("Billing Portal", "IP Patient list", "Print");
+        canLogEstimate = RoleService.HasPermission(1127) ||
+                         RoleService.HasAction("Billing Portal", "IP Patient list", "Log") ||
+                         TenantState.HasActionRight("Billing Portal", "IP Patient list", "Log");
+        canViewEstimate = RoleService.HasPermission(1122) ||
+                          RoleService.HasAction("Billing Portal", "IP Patient list", "View") ||
+                          TenantState.HasActionRight("Billing Portal", "IP Patient list", "View") ||
+                          canCreateEstimate || canEditEstimate || canDeleteEstimate || canPrintEstimate || canLogEstimate;
+        canViewEstimateList = RoleService.HasPermission(1128) ||
+                              RoleService.HasAction("Billing Portal", "Estimate Bills List", "View") ||
+                              TenantState.HasActionRight("Billing Portal", "Estimate Bills List", "View");
+    }
+
+    private void HandlePermissionsChanged()
+    {
+        InvokeAsync(() =>
+        {
+            EvaluateRights();
+            StateHasChanged();
+        });
+    }
+
+    public void Dispose()
+    {
+        RoleService.OnPermissionsChanged -= HandlePermissionsChanged;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender) return;
+
+        try
+        {
+            var tenantRes = await _sessionStorage.GetAsync<string>("tenant_code");
+            var tokenRes = await _sessionStorage.GetAsync<string>("authToken");
+            if (tokenRes.Success && !string.IsNullOrWhiteSpace(tokenRes.Value))
+            {
+                TenantState.SetSession(tenantRes.Success ? tenantRes.Value ?? "" : "", tokenRes.Value, TenantState.TenantName ?? "");
+            }
+
+            var userRes = await _sessionStorage.GetAsync<SharedComponents.Rcl.Models.UserDetailsModel>("UserDetails");
+            activeUserCode = userRes.Success && userRes.Value?.UserCode > 0
+                ? userRes.Value.UserCode.Value
+                : (TenantState.UserCode > 0 ? TenantState.UserCode : 1);
+
+            var bhRes = await _sessionStorage.GetAsync<string>("bhcode");
+            if (bhRes.Success && int.TryParse(bhRes.Value, out var bh) && bh > 0)
+            {
+                formModel.enteredbhcode = bh;
+            }
+            var cntRes = await _sessionStorage.GetAsync<string>("cntcode");
+            if (cntRes.Success && int.TryParse(cntRes.Value, out var cnt) && cnt > 0)
+            {
+                selectedCounterCode = cnt;
+            }
+        }
+        catch { }
+
+        await Task.WhenAll(
+            LoadBranchesAsync(),
+            LoadCountersAsync(),
+            LoadDoctorsAsync(),
+            LoadPaymodesAsync(),
+            LoadTestsAsync()
+        );
+
+        if (EstimateIdParam.HasValue && EstimateIdParam.Value > 0)
+        {
+            await OpenEstimateAsync(EstimateIdParam.Value);
+        }
+        else
+        {
+            await LoadEstimatesAsync();
+        }
+        StateHasChanged();
+    }
+
+    private HttpClient CreateLabCareClient()
+    {
+        var client = ClientFactory.CreateClient("LabCareUrl");
+        if (!string.IsNullOrWhiteSpace(TenantState.TenantCode))
+        {
+            client.DefaultRequestHeaders.Remove("tenant_code");
+            client.DefaultRequestHeaders.Add("tenant_code", TenantState.TenantCode);
+        }
+        if (!string.IsNullOrWhiteSpace(TenantState.AuthToken))
+        {
+            client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", TenantState.AuthToken);
+        }
+        return client;
+    }
+
+    private HttpClient CreateDoctorClient()
+    {
+        var client = ClientFactory.CreateClient("DoctorApi");
+        if (!string.IsNullOrWhiteSpace(TenantState.TenantCode))
+        {
+            client.DefaultRequestHeaders.Remove("tenant_code");
+            client.DefaultRequestHeaders.Add("tenant_code", TenantState.TenantCode);
+        }
+        if (!string.IsNullOrWhiteSpace(TenantState.AuthToken))
+        {
+            client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", TenantState.AuthToken);
+        }
+        return client;
+    }
+
+    private async Task LoadBranchesAsync()
+    {
+        try
+        {
+            using var client = CreateLabCareClient();
+            var resp = await client.GetAsync("api/Branch/get");
+            if (resp.IsSuccessStatusCode)
+            {
+                var json = await resp.Content.ReadAsStringAsync();
+                branchesList = (JsonConvert.DeserializeObject<List<Booking.Models.BranchModel>>(json) ?? new())
+                    .Where(b => !b.deleted)
+                    .ToList();
+            }
+            if ((formModel.enteredbhcode ?? 0) <= 0 && branchesList.Any())
+            {
+                formModel.enteredbhcode = branchesList.First().bh_code;
+            }
+        }
+        catch { }
+    }
+
+    private async Task LoadCountersAsync()
+    {
+        try
+        {
+            allCounters = (await CounterMasterService.GetCountersAsync() ?? new())
+                .Where(c => !c.deleted)
+                .OrderBy(c => c.orderno)
+                .ToList();
+            if (selectedCounterCode <= 0 && allCounters.Any())
+            {
+                var first = GetFilteredCounters().FirstOrDefault() ?? allCounters.First();
+                selectedCounterCode = (int)first.cntcode;
+            }
+        }
+        catch { }
+    }
+
+    private async Task LoadDoctorsAsync()
+    {
+        try
+        {
+            doctorsList = (await DoctorService.GetDoctorsAsync() ?? new())
+                .Where(d => !d.deleted)
+                .OrderBy(d => d.name)
+                .ToList();
+        }
+        catch { }
+    }
+
+    private async Task LoadPaymodesAsync()
+    {
+        try
+        {
+            paymodesList = (await PaymodeService.GetPaymodeMastersAsync() ?? new())
+                .Where(p => !p.deleted)
+                .OrderBy(p => p.orderno)
+                .ToList();
+        }
+        catch { }
+    }
+
+    private async Task LoadTestsAsync()
+    {
+        try
+        {
+            allTests = await LabCareTestSvc.GetAllTestsAsync() ?? new();
+        }
+        catch { }
+    }
+
+    private IEnumerable<CounterMasterModel> GetFilteredCounters()
+    {
+        int bh = formModel.enteredbhcode ?? 0;
+        return bh > 0
+            ? allCounters.Where(c => c.bhcode == bh && !c.deleted)
+            : allCounters.Where(c => !c.deleted);
+    }
+
+    private void OnBranchChanged()
+    {
+        var counters = GetFilteredCounters().ToList();
+        if (counters.Any() && !counters.Any(c => (int)c.cntcode == selectedCounterCode))
+        {
+            selectedCounterCode = (int)counters.First().cntcode;
+        }
+    }
+
+    private string GetDoctorName(int? dcode)
+    {
+        if (!dcode.HasValue || dcode.Value <= 0) return "-";
+        var d = doctorsList.FirstOrDefault(x => x.dcode == dcode.Value);
+        return d == null ? $"Dr. #{dcode.Value}" : $"Dr. {(string.IsNullOrWhiteSpace(d.name) ? d.doctorfullname ?? "Doctor" : d.name)}";
+    }
+
+    private static string GetDisplayStatus(HmsEstimateMaster est)
+    {
+        if (string.Equals(est.status, "CANCELLED", StringComparison.OrdinalIgnoreCase)) return "CANCELLED";
+        if (string.Equals(est.status, "CONVERTED", StringComparison.OrdinalIgnoreCase)) return "CONVERTED";
+        if (est.is_expired) return "EXPIRED";
+        return string.IsNullOrWhiteSpace(est.status) ? "ACTIVE" : est.status.ToUpperInvariant();
+    }
+
+    // ── List actions ──
+    private async Task LoadEstimatesAsync()
+    {
+        loadingList = true;
+        StateHasChanged();
+        try
+        {
+            var resp = await EstimateService.ListEstimatesAsync(new HmsEstimateFilterRequest
+            {
+                status = filterStatus == "ALL" ? null : filterStatus,
+                search = filterSearch,
+                fromdate = filterFromDate,
+                todate = filterToDate,
+                page = currentPage,
+                pagesize = pageSize
+            });
+            estimatesList = resp.data ?? new();
+            totalEstimates = resp.total > 0 ? resp.total : estimatesList.Count;
+        }
+        catch (Exception ex)
+        {
+            ToastService.ShowError($"Error loading estimates: {ex.Message}");
+        }
+        finally
+        {
+            loadingList = false;
+            StateHasChanged();
+        }
+    }
+
+    private async Task OnFilterReloadAsync()
+    {
+        currentPage = 1;
+        await LoadEstimatesAsync();
+    }
+
+    private async Task OnSearchKeyUpAsync(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+        {
+            currentPage = 1;
+            await LoadEstimatesAsync();
+        }
+    }
+
+    private async Task SetQuickRangeAsync(string range)
+    {
+        activeQuickRange = range;
+        var today = DateTime.UtcNow.ToIndianTime().Date;
+        (filterFromDate, filterToDate) = range switch
+        {
+            "today" => (today, today),
+            "yesterday" => (today.AddDays(-1), today.AddDays(-1)),
+            "7days" => (today.AddDays(-6), today),
+            _ => (new DateTime(today.Year, today.Month, 1), today)
+        };
+        currentPage = 1;
+        await LoadEstimatesAsync();
+    }
+
+    private async Task ResetFiltersAsync()
+    {
+        var today = DateTime.UtcNow.ToIndianTime().Date;
+        filterFromDate = new DateTime(today.Year, today.Month, 1);
+        filterToDate = today;
+        filterStatus = "ALL";
+        filterSearch = "";
+        activeQuickRange = "month";
+        currentPage = 1;
+        await LoadEstimatesAsync();
+    }
+
+    private async Task ChangePageAsync(int page)
+    {
+        if (page < 1 || page > TotalPages) return;
+        currentPage = page;
+        await LoadEstimatesAsync();
+    }
+
+    // ── Editor actions ──
+    private void ShowTodayIpListView()
+    {
+        justSavedEstimate = false;
+        showTodayIpList = true;
+        showEditor = false;
+    }
+
+    private async Task ShowEstimateListViewAsync()
+    {
+        justSavedEstimate = false;
+        showTodayIpList = false;
+        showEditor = false;
+        await LoadEstimatesAsync();
+    }
+
+    private async Task HandleIpPatientSelectedAsync(UnpaidUnbilledPatients.UnpaidUnbilledPatientItem item)
+    {
+        ClearEditorForm();
+        formModel.custid = item.CustId > 0 ? item.CustId : null;
+        formModel.ip_id = item.IpId;
+        selectedIpNo = item.IpNo ?? "";
+        selectedDob = item.DateOfBirth;
+        formModel.patient_name = item.PatientName;
+        formModel.mobileno = item.Mobile;
+        formModel.gender = item.Gender;
+        if (item.AgeYears.HasValue && item.AgeYears.Value > 0)
+        {
+            formModel.ageyears = item.AgeYears.Value.ToString();
+        }
+        else if (item.DateOfBirth.HasValue)
+        {
+            var today = DateOnly.FromDateTime(DateTime.Today);
+            var dob = DateOnly.FromDateTime(item.DateOfBirth.Value);
+            int age = today.Year - dob.Year;
+            if (dob > today.AddYears(-age)) age--;
+            formModel.ageyears = age.ToString();
+        }
+        if (item.Dcode > 0)
+        {
+            formModel.dcode = item.Dcode;
+        }
+
+        patientSearchQuery = item.CustId > 0
+            ? $"{item.PatientName} (CUST-{(long)item.CustId})"
+            : item.PatientName;
+
+        showTodayIpModal = false;
+        showWalkInEdit = false;
+        showEditor = true;
+
+        var bgTasks = new List<Task> { LoadUnbilledChargesAsync() };
+        if (item.CustId > 0)
+        {
+            bgTasks.Add(FetchTenantCustCodeAsync(item.CustId));
+            bgTasks.Add(Task.Run(async () =>
+            {
+                try
+                {
+                    var adv = await DueCollectionService.GetPatientAdvanceSummaryAsync(item.CustId);
+                    availableAdvance = adv != null
+                        ? Math.Max(0, adv.available_balance > 0 ? adv.available_balance : adv.total_advance_deposited - adv.total_advance_used - adv.total_advance_refunded)
+                        : 0;
+                }
+                catch { availableAdvance = 0; }
+            }));
+        }
+        await Task.WhenAll(bgTasks);
+        StateHasChanged();
+    }
+
+    private void ToggleWalkInEdit()
+    {
+        if (IsReadOnly) return;
+        showWalkInEdit = !showWalkInEdit;
+    }
+
+    private async Task LoadUnbilledChargesAsync()
+    {
+        unbilledChargesLoaded = false;
+        unbilledCharges.Clear();
+        if ((!formModel.ip_id.HasValue || formModel.ip_id == Guid.Empty) && !(formModel.custid.HasValue && formModel.custid.Value > 0))
+        {
+            unbilledChargesLoaded = true;
+            return;
+        }
+
+        loadingUnbilled = true;
+        StateHasChanged();
+        try
+        {
+            if (formModel.ip_id.HasValue && formModel.ip_id != Guid.Empty)
+            {
+                try { await HmsBillingService.GetIpRoomRentSummaryAsync(formModel.ip_id.Value); } catch { }
+                var visitCharges = await HmsBillingService.GetUnbilledChargesByVisitAsync(null, formModel.ip_id) ?? new();
+                unbilledCharges = visitCharges.Where(uc => uc.billedstatus != true).ToList();
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[EstimateBill] LoadUnbilledChargesAsync error: {ex.Message}");
+        }
+        finally
+        {
+            loadingUnbilled = false;
+            unbilledChargesLoaded = true;
+            StateHasChanged();
+        }
+    }
+
+    private async Task OpenUnbilledModalAsync()
+    {
+        showUnbilledModal = true;
+        if (!unbilledChargesLoaded)
+        {
+            await LoadUnbilledChargesAsync();
+        }
+    }
+
+    private static string NormalizeChargeType(string? entryType)
+    {
+        if (string.IsNullOrWhiteSpace(entryType)) return "SERVICE";
+        var upper = entryType.Trim().ToUpperInvariant();
+        if (upper.Contains("CONSULT")) return "CONSULTATION";
+        if (upper.Contains("LAB") || upper.Contains("TEST") || upper.Contains("INVESTIG")) return "INVESTIGATION";
+        return "SERVICE";
+    }
+
+    private bool IsUnbilledChargeAdded(UnbilledChargeSummary uc)
+    {
+        if (uc == null) return false;
+        var refId = uc.unbilledid?.Trim();
+        return formModel.items.Any(i =>
+            (!string.IsNullOrEmpty(i.item_ref_id) && !string.IsNullOrEmpty(refId) &&
+             string.Equals(i.item_ref_id.Trim(), refId, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    private void AddUnbilledChargeToEstimate(UnbilledChargeSummary uc)
+    {
+        if (IsUnbilledChargeAdded(uc)) return;
+        decimal qty = (decimal)(uc.quantity.HasValue && uc.quantity.Value > 0 ? uc.quantity.Value : 1);
+        decimal rate = (decimal)(uc.rate.HasValue && uc.rate.Value > 0 ? uc.rate.Value : (uc.amount ?? 0));
+        decimal amt = (decimal)(uc.amount.HasValue ? uc.amount.Value : (double)(rate * qty));
+        formModel.items.Add(new HmsEstimateLineItemDto
+        {
+            sno = formModel.items.Count + 1,
+            charge_type = NormalizeChargeType(uc.entrytype),
+            item_name = string.IsNullOrWhiteSpace(uc.particulars) ? (uc.item_name ?? "Service Charge") : uc.particulars,
+            tcode = uc.tcode,
+            item_ref_id = uc.unbilledid,
+            requestdetailsid = uc.unbilledid,
+            unit_rate = rate,
+            qty = qty,
+            amount = amt,
+            discount = 0,
+            gst_per = 0
+        });
+        RecalculateDiscounts();
+    }
+
+    private void ImportAllUnbilledCharges()
+    {
+        foreach (var uc in unbilledCharges.Where(u => !IsUnbilledChargeAdded(u)).ToList())
+        {
+            AddUnbilledChargeToEstimate(uc);
+        }
+        showUnbilledModal = false;
+    }
+
+    private async Task OnTestSearchKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "ArrowDown")
+        {
+            if (showTestDropdown && filteredTests.Any())
+            {
+                activeTestIndex = (activeTestIndex + 1) % filteredTests.Count;
+            }
+            return;
+        }
+        if (e.Key == "ArrowUp")
+        {
+            if (showTestDropdown && filteredTests.Any())
+            {
+                activeTestIndex = activeTestIndex <= 0 ? filteredTests.Count - 1 : activeTestIndex - 1;
+            }
+            return;
+        }
+        if (e.Key == "Escape")
+        {
+            showTestDropdown = false;
+            activeTestIndex = -1;
+            return;
+        }
+        if (e.Key == "Enter")
+        {
+            if (showTestDropdown && filteredTests.Any())
+            {
+                var idx = activeTestIndex >= 0 && activeTestIndex < filteredTests.Count ? activeTestIndex : 0;
+                AddTestItem(filteredTests[idx]);
+            }
+            else if (!string.IsNullOrWhiteSpace(itemSearchQuery) && newItemRate > 0)
+            {
+                AddManualItem();
+            }
+            await Task.CompletedTask;
+        }
+    }
+
+    private void OnQuickAmountKeyDown(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter" && !string.IsNullOrWhiteSpace(itemSearchQuery) && newItemRate > 0)
+        {
+            AddManualItem();
+        }
+    }
+
+    private async Task PrintEstimateAsync(long estimateId)
+    {
+        if (estimateId <= 0) return;
+        printingEstimate = true;
+        StateHasChanged();
+        try
+        {
+            var (success, base64, message) = await EstimateService.GetEstimateReportAsync(estimateId, isLetterhead: true, format: "");
+            if (!success || string.IsNullOrWhiteSpace(base64))
+            {
+                ToastService.ShowError(message);
+                return;
+            }
+            await JS.InvokeVoidAsync("openPdfPreviewModal", base64, "Estimate Bill Preview");
+        }
+        catch (Exception ex)
+        {
+            ToastService.ShowError($"Print error: {ex.Message}");
+        }
+        finally
+        {
+            printingEstimate = false;
+            StateHasChanged();
+        }
+    }
+
+    private void StartNewEstimate()
+    {
+        justSavedEstimate = false;
+        ClearEditorForm();
+        showEditor = true;
+    }
+
+    private async Task BackToListAsync()
+    {
+        justSavedEstimate = false;
+        showEditor = false;
+        showTodayIpList = false;
+        currentEstimate = null;
+        await LoadEstimatesAsync();
+    }
+
+    private void ClearEditorForm()
+    {
+        int bh = formModel.enteredbhcode ?? (branchesList.FirstOrDefault()?.bh_code ?? 1);
+        formModel = new SaveHmsEstimateRequest
+        {
+            estimateid = null,
+            validdays = 15,
+            enteredbhcode = bh,
+            usercode = activeUserCode > 0 ? activeUserCode : 1,
+            computercode = 1,
+            items = new()
+        };
+        currentEstimate = null;
+        patientSearchQuery = "";
+        selectedIpNo = "";
+        selectedTenantCustCode = "";
+        selectedTenantCustCodeForId = 0;
+        selectedDob = null;
+        showWalkInEdit = false;
+        showUnbilledModal = false;
+        unbilledCharges.Clear();
+        unbilledChargesLoaded = false;
+        showPatientDropdown = false;
+        itemSearchQuery = "";
+        newItemRate = 0;
+        newItemQty = 1;
+        newItemChargeType = "SERVICE";
+        showTestDropdown = false;
+        generalDiscountPer = 0;
+        generalDiscountAmt = 0;
+        referralDiscountPer = 0;
+        referralDiscountAmt = 0;
+        availableAdvance = 0;
+    }
+
+    private async Task OpenEstimateAsync(long estimateId)
+    {
+        justSavedEstimate = false;
+        var est = await EstimateService.GetEstimateByIdAsync(estimateId);
+        if (est == null)
+        {
+            ToastService.ShowError($"Estimate #{estimateId} not found.");
+            return;
+        }
+
+        currentEstimate = est;
+        int validDays = 15;
+        if (est.validupto.HasValue && est.estimatedate != DateTime.MinValue)
+        {
+            validDays = Math.Max(1, (est.validupto.Value.Date - est.estimatedate.Date).Days);
+        }
+
+        formModel = new SaveHmsEstimateRequest
+        {
+            estimateid = est.estimateid,
+            custid = est.custid,
+            ip_id = est.ip_id,
+            patient_name = est.name,
+            gender = est.gender,
+            ageyears = est.ageyears,
+            mobileno = est.mobileno,
+            dcode = est.dcode,
+            validdays = validDays,
+            discountper = est.discountper,
+            discountamount = est.discountamount,
+            specialdiscount = est.specialdiscount,
+            ourdispercentage = est.ourdispercentage,
+            ourdiscount = est.ourdiscount,
+            referral_concession_reason = est.referral_concession_reason,
+            remarks = est.remarks,
+            enteredbhcode = est.enteredbhcode ?? (branchesList.FirstOrDefault()?.bh_code ?? 1),
+            usercode = activeUserCode > 0 ? activeUserCode : est.usercode,
+            computercode = est.computercode ?? 1,
+            items = (est.items ?? new()).Where(i => !i.deleted).Select((d, idx) => new HmsEstimateLineItemDto
+            {
+                sno = d.testsno > 0 ? d.testsno : idx + 1,
+                charge_type = string.IsNullOrWhiteSpace(d.chargetype) ? "SERVICE" : d.chargetype,
+                item_name = d.item_name,
+                tcode = d.tcode,
+                item_ref_id = d.item_ref_id,
+                unit_rate = (decimal)(d.testrate ?? 0),
+                qty = (decimal)(d.qty > 0 ? d.qty : 1),
+                amount = (decimal)(d.newamount ?? d.testamount ?? ((d.testrate ?? 0) * (d.qty > 0 ? d.qty : 1))),
+                discount = (decimal)(d.discount ?? 0),
+                discountper = (decimal)(d.discountper ?? 0),
+                gst_per = (decimal)(d.gstper ?? 0),
+                ttid = d.ttid
+            }).ToList()
+        };
+
+        generalDiscountPer = (decimal)est.discountper;
+        generalDiscountAmt = (decimal)est.discountamount;
+        referralDiscountPer = (decimal)est.ourdispercentage;
+        referralDiscountAmt = (decimal)est.ourdiscount;
+        availableAdvance = est.available_advance;
+        patientSearchQuery = est.custid.HasValue && est.custid.Value > 0
+            ? $"{est.name} (CUST-{(long)est.custid.Value})"
+            : (est.name ?? "");
+        showEditor = true;
+        if (est.custid.HasValue && est.custid.Value > 0)
+        {
+            await FetchTenantCustCodeAsync(est.custid.Value);
+        }
+        StateHasChanged();
+    }
+
+    // ── Patient Search ──
+    private async Task OnPatientSearchInput(ChangeEventArgs e)
+    {
+        patientSearchQuery = e.Value?.ToString() ?? "";
+        _patientSearchCts?.Cancel();
+        if (string.IsNullOrWhiteSpace(patientSearchQuery) || patientSearchQuery.Trim().Length < 2)
+        {
+            searchedPatients.Clear();
+            showPatientDropdown = false;
+            return;
+        }
+
+        _patientSearchCts = new CancellationTokenSource();
+        var token = _patientSearchCts.Token;
+        var term = patientSearchQuery.Trim();
+
+        try
+        {
+            await Task.Delay(250, token);
+            if (term.All(char.IsDigit) && term.Length >= 4)
+            {
+                using var client = CreateDoctorClient();
+                using var resp = await client.GetAsync($"api/Customer/search?key={Uri.EscapeDataString(term)}", token);
+                if (resp.IsSuccessStatusCode)
+                {
+                    var list = await resp.Content.ReadFromJsonAsync<List<CustomerModel>>(cancellationToken: token) ?? new();
+                    searchedPatients = list.Take(10).ToList();
+                    showPatientDropdown = searchedPatients.Any();
+                    await InvokeAsync(StateHasChanged);
+                    return;
+                }
+            }
+
+            if (!isCustomersCacheLoaded)
+            {
+                using var client = CreateLabCareClient();
+                using var resp = await client.GetAsync("api/customer/getcus", token);
+                if (resp.IsSuccessStatusCode)
+                {
+                    allCustomersCache = await resp.Content.ReadFromJsonAsync<List<CustomerModel>>(cancellationToken: token) ?? new();
+                    isCustomersCacheLoaded = true;
+                }
+            }
+
+            searchedPatients = allCustomersCache
+                .Where(p =>
+                    (!string.IsNullOrWhiteSpace(p.name) && p.name.Contains(term, StringComparison.OrdinalIgnoreCase)) ||
+                    (!string.IsNullOrWhiteSpace(p.namewithinitials) && p.namewithinitials.Contains(term, StringComparison.OrdinalIgnoreCase)) ||
+                    (!string.IsNullOrWhiteSpace(p.mobile) && p.mobile.Contains(term, StringComparison.OrdinalIgnoreCase)) ||
+                    p.custid.ToString().Contains(term, StringComparison.OrdinalIgnoreCase))
+                .Take(10)
+                .ToList();
+            showPatientDropdown = searchedPatients.Any();
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (OperationCanceledException) { }
+        catch { }
+    }
+
+    private async Task SelectCustomer(CustomerModel pat)
+    {
+        formModel.custid = pat.custid;
+        formModel.patient_name = string.IsNullOrWhiteSpace(pat.namewithinitials) ? pat.name : pat.namewithinitials;
+        formModel.mobileno = pat.mobile;
+        formModel.gender = pat.gender;
+        selectedDob = pat.dateofbirth;
+        selectedIpNo = "";
+        showWalkInEdit = false;
+        if (pat.dateofbirth.HasValue)
+        {
+            var today = DateOnly.FromDateTime(DateTime.Today);
+            var dob = DateOnly.FromDateTime(pat.dateofbirth.Value);
+            int age = today.Year - dob.Year;
+            if (dob > today.AddYears(-age)) age--;
+            formModel.ageyears = age.ToString();
+        }
+        else if (pat.ageyears > 0)
+        {
+            formModel.ageyears = pat.ageyears.ToString();
+        }
+
+        patientSearchQuery = $"{formModel.patient_name} (CUST-{pat.custid})";
+        showPatientDropdown = false;
+
+        if (pat.custid > 0)
+        {
+            await FetchTenantCustCodeAsync(pat.custid);
+        }
+
+        try
+        {
+            var adv = await DueCollectionService.GetPatientAdvanceSummaryAsync(pat.custid);
+            availableAdvance = adv != null
+                ? Math.Max(0, adv.available_balance > 0 ? adv.available_balance : adv.total_advance_deposited - adv.total_advance_used - adv.total_advance_refunded)
+                : 0;
+        }
+        catch { availableAdvance = 0; }
+        StateHasChanged();
+    }
+
+    // ── Item Search / Add ──
+    private void OnItemSearchInput(ChangeEventArgs e)
+    {
+        itemSearchQuery = e.Value?.ToString() ?? "";
+        var q = itemSearchQuery.Trim();
+        if (q.Length < 2)
+        {
+            filteredTests.Clear();
+            showTestDropdown = false;
+            activeTestIndex = -1;
+            return;
+        }
+        filteredTests = allTests
+            .Where(t =>
+                (!string.IsNullOrWhiteSpace(t.name) && t.name.Contains(q, StringComparison.OrdinalIgnoreCase)) ||
+                (!string.IsNullOrWhiteSpace(t.shortname) && t.shortname.Contains(q, StringComparison.OrdinalIgnoreCase)))
+            .Take(10)
+            .ToList();
+        showTestDropdown = filteredTests.Any();
+        activeTestIndex = filteredTests.Any() ? 0 : -1;
+    }
+
+    private static decimal GetTestRate(test_master t) => (decimal)t.amount;
+
+    private void AddTestItem(test_master t)
+    {
+        decimal rate = GetTestRate(t);
+        formModel.items.Add(new HmsEstimateLineItemDto
+        {
+            sno = formModel.items.Count + 1,
+            charge_type = "INVESTIGATION",
+            item_name = t.name,
+            tcode = t.tcode,
+            unit_rate = rate,
+            qty = 1,
+            amount = rate,
+            ttid = t.ttid
+        });
+        itemSearchQuery = "";
+        newItemRate = 0;
+        newItemQty = 1;
+        showTestDropdown = false;
+        activeTestIndex = -1;
+        RecalculateDiscounts();
+    }
+
+    private void AddManualItem()
+    {
+        if (string.IsNullOrWhiteSpace(itemSearchQuery))
+        {
+            ToastService.ShowWarning("Please enter a service or item name.");
+            return;
+        }
+        if (newItemRate <= 0)
+        {
+            ToastService.ShowWarning("Please enter a valid rate greater than zero.");
+            return;
+        }
+        decimal qty = newItemQty > 0 ? newItemQty : 1;
+        formModel.items.Add(new HmsEstimateLineItemDto
+        {
+            sno = formModel.items.Count + 1,
+            charge_type = newItemChargeType,
+            item_name = itemSearchQuery.Trim(),
+            unit_rate = newItemRate,
+            qty = qty,
+            amount = Math.Round(newItemRate * qty, 2)
+        });
+        itemSearchQuery = "";
+        newItemRate = 0;
+        newItemQty = 1;
+        showTestDropdown = false;
+        activeTestIndex = -1;
+        RecalculateDiscounts();
+    }
+
+    private void RemoveItem(int idx)
+    {
+        if (idx >= 0 && idx < formModel.items.Count)
+        {
+            formModel.items.RemoveAt(idx);
+            for (int i = 0; i < formModel.items.Count; i++) formModel.items[i].sno = i + 1;
+            RecalculateDiscounts();
+        }
+    }
+
+    private void RecalculateRow(HmsEstimateLineItemDto row, bool fromPercent)
+    {
+        decimal baseAmt = Math.Round(row.unit_rate * row.qty, 2);
+        if (fromPercent)
+        {
+            row.discount = Math.Round(baseAmt * row.discountper / 100m, 2);
+        }
+        else if (baseAmt > 0)
+        {
+            row.discountper = Math.Round(row.discount * 100m / baseAmt, 2);
+        }
+        row.amount = Math.Max(0, baseAmt - row.discount);
+        RecalculateDiscounts();
+    }
+
+    private void OnRowQtyChanged(HmsEstimateLineItemDto row, ChangeEventArgs e)
+    {
+        if (decimal.TryParse(e.Value?.ToString(), out var q) && q > 0) row.qty = q;
+        RecalculateRow(row, true);
+    }
+
+    private void OnRowRateChanged(HmsEstimateLineItemDto row, ChangeEventArgs e)
+    {
+        if (decimal.TryParse(e.Value?.ToString(), out var r) && r >= 0) row.unit_rate = r;
+        RecalculateRow(row, true);
+    }
+
+    private void OnRowDiscPerChanged(HmsEstimateLineItemDto row, ChangeEventArgs e)
+    {
+        if (decimal.TryParse(e.Value?.ToString(), out var p) && p >= 0)
+            row.discountper = Math.Clamp(p, 0, 100);
+        else
+            row.discountper = 0;
+        RecalculateRow(row, true);
+    }
+
+    private void OnRowDiscAmtChanged(HmsEstimateLineItemDto row, ChangeEventArgs e)
+    {
+        if (decimal.TryParse(e.Value?.ToString(), out var a) && a >= 0)
+            row.discount = a;
+        else
+            row.discount = 0;
+        RecalculateRow(row, false);
+    }
+
+    private void RecalculateDiscounts()
+    {
+        decimal gross = GrossTotal;
+        generalDiscountAmt = generalDiscountPer > 0 ? Math.Round(gross * generalDiscountPer / 100m, 2) : 0;
+        referralDiscountAmt = referralDiscountPer > 0 ? Math.Round(gross * referralDiscountPer / 100m, 2) : 0;
+    }
+
+    private void OnGeneralDiscPerChanged(ChangeEventArgs e)
+    {
+        if (decimal.TryParse(e.Value?.ToString(), out var p) && p >= 0)
+        {
+            generalDiscountPer = Math.Clamp(p, 0, 100);
+            generalDiscountAmt = Math.Round(GrossTotal * generalDiscountPer / 100m, 2);
+        }
+        else
+        {
+            generalDiscountPer = 0;
+            generalDiscountAmt = 0;
+        }
+    }
+
+    private void OnGeneralDiscAmtChanged(ChangeEventArgs e)
+    {
+        if (decimal.TryParse(e.Value?.ToString(), out var a) && a >= 0)
+        {
+            generalDiscountAmt = a;
+            generalDiscountPer = GrossTotal > 0 ? Math.Round(a * 100m / GrossTotal, 2) : 0;
+        }
+        else
+        {
+            generalDiscountAmt = 0;
+            generalDiscountPer = 0;
+        }
+    }
+
+    private void OnReferralDiscPerChanged(ChangeEventArgs e)
+    {
+        if (decimal.TryParse(e.Value?.ToString(), out var p) && p >= 0)
+        {
+            referralDiscountPer = Math.Clamp(p, 0, 100);
+            referralDiscountAmt = Math.Round(GrossTotal * referralDiscountPer / 100m, 2);
+        }
+        else
+        {
+            referralDiscountPer = 0;
+            referralDiscountAmt = 0;
+        }
+    }
+
+    private void OnReferralDiscAmtChanged(ChangeEventArgs e)
+    {
+        if (decimal.TryParse(e.Value?.ToString(), out var a) && a >= 0)
+        {
+            referralDiscountAmt = a;
+            referralDiscountPer = GrossTotal > 0 ? Math.Round(a * 100m / GrossTotal, 2) : 0;
+        }
+        else
+        {
+            referralDiscountAmt = 0;
+            referralDiscountPer = 0;
+        }
+    }
+
+    // ── Save Estimate ──
+    private async Task SaveEstimateAsync()
+    {
+        if (string.IsNullOrWhiteSpace(formModel.patient_name))
+        {
+            ToastService.ShowWarning("Please enter patient name.");
+            return;
+        }
+        if (!formModel.items.Any())
+        {
+            ToastService.ShowWarning("Please add at least one item or service.");
+            return;
+        }
+
+        formModel.discountper = (double)generalDiscountPer;
+        formModel.discountamount = (double)generalDiscountAmt;
+        formModel.ourdispercentage = (double)referralDiscountPer;
+        formModel.ourdiscount = (double)referralDiscountAmt;
+        formModel.specialdiscount = (double)referralDiscountAmt;
+        formModel.usercode = activeUserCode > 0 ? activeUserCode : 1;
+        formModel.computercode = 1;
+
+        savingEstimate = true;
+        StateHasChanged();
+        try
+        {
+            var (success, saved, message) = await EstimateService.SaveEstimateAsync(formModel);
+            if (!success)
+            {
+                if (!string.IsNullOrWhiteSpace(message) &&
+                    message.Contains("already used", StringComparison.OrdinalIgnoreCase))
+                {
+                    ToastService.ShowWarning("This billing item is already used in an estimate bill.");
+                }
+                else
+                {
+                    ToastService.ShowError(message);
+                }
+                return;
+            }
+
+            ToastService.ShowSuccess(message);
+            if (saved != null && saved.estimateid > 0)
+            {
+                await OpenEstimateAsync(saved.estimateid);
+                justSavedEstimate = true;
+            }
+            else
+            {
+                await BackToListAsync();
+            }
+        }
+        finally
+        {
+            savingEstimate = false;
+            StateHasChanged();
+        }
+    }
+
+    // ── Cancel Modal ──
+    private void OpenCancelModal(HmsEstimateMaster est)
+    {
+        actionTargetEstimate = est;
+        cancelReason = "";
+        showCancelModal = true;
+    }
+
+    private async Task ConfirmCancelEstimateAsync()
+    {
+        if (actionTargetEstimate == null) return;
+        if (string.IsNullOrWhiteSpace(cancelReason))
+        {
+            ToastService.ShowWarning("Please enter a cancellation reason.");
+            return;
+        }
+
+        processingAction = true;
+        try
+        {
+            var (success, message) = await EstimateService.CancelEstimateAsync(new CancelHmsEstimateRequest
+            {
+                estimateid = actionTargetEstimate.estimateid,
+                reason = cancelReason.Trim(),
+                usercode = activeUserCode > 0 ? activeUserCode : 1
+            });
+            if (!success)
+            {
+                if (!string.IsNullOrWhiteSpace(message) &&
+                    message.Contains("already used", StringComparison.OrdinalIgnoreCase))
+                {
+                    ToastService.ShowWarning("This billing item is already used in an estimate bill.");
+                }
+                else
+                {
+                    ToastService.ShowError(message);
+                }
+                return;
+            }
+            ToastService.ShowSuccess(message);
+            showCancelModal = false;
+            if (showEditor && currentEstimate?.estimateid == actionTargetEstimate.estimateid)
+            {
+                await OpenEstimateAsync(actionTargetEstimate.estimateid);
+            }
+            else
+            {
+                await LoadEstimatesAsync();
+            }
+        }
+        finally
+        {
+            processingAction = false;
+        }
+    }
+
+    // ── Convert Modal ──
+    private void OpenConvertModal(HmsEstimateMaster est)
+    {
+        actionTargetEstimate = est;
+        convertBranchCode = est.enteredbhcode ?? formModel.enteredbhcode ?? (branchesList.FirstOrDefault()?.bh_code ?? 1);
+        convertCounterCode = selectedCounterCode > 0 ? selectedCounterCode : (int)(allCounters.FirstOrDefault()?.cntcode ?? 1);
+        convertPaidAmount = 0;
+        convertCollectionType = "CASH";
+        showConvertModal = true;
+    }
+
+    private async Task ConfirmConvertEstimateAsync()
+    {
+        if (actionTargetEstimate == null) return;
+        processingAction = true;
+        try
+        {
+            var (success, requestGuid, message) = await EstimateService.ConvertEstimateAsync(new ConvertHmsEstimateRequest
+            {
+                estimateid = actionTargetEstimate.estimateid,
+                enteredbhcode = convertBranchCode > 0 ? convertBranchCode : 1,
+                cntcode = convertCounterCode > 0 ? convertCounterCode : 1,
+                usercode = activeUserCode > 0 ? activeUserCode : 1,
+                paidamount = convertPaidAmount,
+                collection_type = convertCollectionType,
+                iscashbill = true,
+                iscreditbill = false
+            });
+            if (!success)
+            {
+                if (!string.IsNullOrWhiteSpace(message) &&
+                    message.Contains("already used", StringComparison.OrdinalIgnoreCase))
+                {
+                    ToastService.ShowWarning("This billing item is already used in an estimate bill.");
+                }
+                else
+                {
+                    ToastService.ShowError(message);
+                }
+                return;
+            }
+            ToastService.ShowSuccess(message);
+            showConvertModal = false;
+            if (showEditor && currentEstimate?.estimateid == actionTargetEstimate.estimateid)
+            {
+                await OpenEstimateAsync(actionTargetEstimate.estimateid);
+            }
+            else
+            {
+                await LoadEstimatesAsync();
+            }
+        }
+        finally
+        {
+            processingAction = false;
+        }
+    }
+
+    private string GetDisplayedEstimateUhid()
+    {
+        if (!formModel.custid.HasValue || formModel.custid.Value <= 0)
+            return "-";
+
+        var cid = formModel.custid.Value;
+        if (selectedTenantCustCodeForId == cid && !string.IsNullOrWhiteSpace(selectedTenantCustCode))
+            return selectedTenantCustCode;
+
+        if (tenantCustCodeCache.TryGetValue(cid, out var cached) && !string.IsNullOrWhiteSpace(cached))
+        {
+            selectedTenantCustCode = cached;
+            selectedTenantCustCodeForId = cid;
+            return cached;
+        }
+
+        return ((long)cid).ToString();
+    }
+
+    private async Task FetchTenantCustCodeAsync(decimal custId)
+    {
+        if (custId <= 0) return;
+
+        if (tenantCustCodeCache.TryGetValue(custId, out var existing) && !string.IsNullOrWhiteSpace(existing))
+        {
+            if (formModel.custid == custId)
+            {
+                selectedTenantCustCode = existing;
+                selectedTenantCustCodeForId = custId;
+            }
+            return;
+        }
+
+        try
+        {
+            using var client = CreateLabCareClient();
+            var response = await client.GetAsync($"api/Customer/get?custid={custId}");
+            if (!response.IsSuccessStatusCode) return;
+
+            var rawJson = await response.Content.ReadAsStringAsync();
+            var token = Newtonsoft.Json.Linq.JToken.Parse(rawJson);
+            Newtonsoft.Json.Linq.JObject? obj = null;
+            if (token is Newtonsoft.Json.Linq.JArray arr)
+            {
+                obj = arr.OfType<Newtonsoft.Json.Linq.JObject>()
+                    .FirstOrDefault(x => long.TryParse(x["custid"]?.ToString(), out var idVal) && idVal == (long)custId);
+            }
+            else if (token is Newtonsoft.Json.Linq.JObject singleObj)
+            {
+                obj = singleObj;
+            }
+
+            var tenantCodeVal = obj?["tenantcustcode"]?.ToString()?.Trim();
+            if (!string.IsNullOrWhiteSpace(tenantCodeVal))
+            {
+                tenantCustCodeCache[custId] = tenantCodeVal;
+                if (formModel.custid == custId)
+                {
+                    selectedTenantCustCode = tenantCodeVal;
+                    selectedTenantCustCodeForId = custId;
+                    await InvokeAsync(StateHasChanged);
+                }
+            }
+        }
+        catch { }
+    }
+
+    private static string FormatEstimateDateIst(DateTime? dt)
+    {
+        var source = dt.HasValue && dt.Value != DateTime.MinValue ? dt.Value : DateTime.UtcNow;
+        var utc = source.Kind == DateTimeKind.Utc
+            ? source
+            : DateTime.SpecifyKind(source, DateTimeKind.Utc);
+        return utc.AddHours(5).AddMinutes(30).ToString("MM-dd-yyyy hh:mm tt");
+    }
+
+    private static string FormatLogIst(DateTime? dt)
+    {
+        if (!dt.HasValue) return "-";
+        var utc = dt.Value.Kind == DateTimeKind.Utc
+            ? dt.Value
+            : DateTime.SpecifyKind(dt.Value, DateTimeKind.Utc);
+        return utc.AddHours(5).AddMinutes(30).ToString("dd-MMM-yyyy hh:mm tt");
+    }
+
+    private string GetLogUserDisplay(HmsEstimateLogItem log)
+    {
+        if (!string.IsNullOrWhiteSpace(log.username)) return log.username;
+        if (log.usercode.HasValue && userNamesByCode.TryGetValue(log.usercode.Value, out var name) && !string.IsNullOrWhiteSpace(name))
+        {
+            return name;
+        }
+        return log.usercode?.ToString() ?? "-";
+    }
+
+    private async Task EnsureUserNamesLoadedAsync()
+    {
+        if (userNamesLoaded) return;
+        try
+        {
+            var users = await LabCareUserSvc.GetAllAsync();
+            if (users != null)
+            {
+                foreach (var u in users)
+                {
+                    if (u?.user != null && u.user.user_code > 0 && !string.IsNullOrWhiteSpace(u.user.name))
+                    {
+                        userNamesByCode[u.user.user_code] = u.user.name.Trim();
+                    }
+                }
+            }
+            userNamesLoaded = true;
+        }
+        catch { }
+    }
+
+    // ── Logs Modal ──
+    private async Task OpenLogsModalAsync(long? estimateId, string? estimateNo = null)
+    {
+        logsEstimateId = estimateId;
+        logsEstimateNo = !string.IsNullOrWhiteSpace(estimateNo)
+            ? estimateNo
+            : (estimateId.HasValue
+                ? estimatesList.FirstOrDefault(e => e.estimateid == estimateId.Value)?.estimatesnoprint
+                  ?? (currentEstimate?.estimateid == estimateId.Value ? currentEstimate.estimatesnoprint : null)
+                : null);
+        showLogsModal = true;
+        loadingLogs = true;
+        estimateLogs = new();
+        StateHasChanged();
+        try
+        {
+            await EnsureUserNamesLoadedAsync();
+            estimateLogs = await EstimateService.GetEstimateLogsAsync(estimateId);
+        }
+        finally
+        {
+            loadingLogs = false;
+            StateHasChanged();
+        }
+    }
+}
