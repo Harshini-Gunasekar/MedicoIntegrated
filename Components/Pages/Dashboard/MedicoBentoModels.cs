@@ -71,6 +71,7 @@ public sealed class MedicoBentoData
     public int OpRescheduled { get; set; }
     public int OpAvgWaitMins { get; set; }
     public int OpWalkIn { get; set; }
+    public List<OpStatusItem> OpStatuses { get; set; } = new();
     public int UpcomingNext2Hours { get; set; }
     public int UpcomingRemaining { get; set; }
     public int UpcomingArrived { get; set; }
@@ -86,6 +87,8 @@ public sealed class MedicoBentoData
     public int IpTotalBeds { get; set; }
     public int IpOccupiedBeds { get; set; }
     public int IpDischargedToday { get; set; }
+    public int IpVipCount { get; set; }
+    public List<BentoDetailRow> IpVipRows { get; set; } = new();
     public string IpIcuBeds { get; set; } = "0/0";
     public string IpGeneralBeds { get; set; } = "0/0";
     public string IpDeluxeBeds { get; set; } = "0/0";
@@ -93,8 +96,13 @@ public sealed class MedicoBentoData
     public int IpCriticalPercent { get; set; }
     public int IpStablePercent { get; set; } = 100;
     public int IpCriticalCount { get; set; }
+    public int IpVeryHighAlertCount { get; set; }
+    public int IpHighAlertCount { get; set; }
+    public int IpVeryHighAlertPercent { get; set; }
+    public int IpHighAlertPercent { get; set; }
     public int IpStableCount { get; set; }
-    public string IpCriticalWardSummary { get; set; } = "No critical alerts";
+    public string IpCriticalWardSummary { get; set; } = "All patients stable / normal";
+    public List<BentoDetailRow> IpSeverityRows { get; set; } = new();
     public int IpVisitedRounds { get; set; }
     public int IpTotalRounds { get; set; }
     public int IpInHospitalVisited { get; set; }
@@ -141,6 +149,7 @@ public sealed class MedicoBentoData
     public int LabHematology { get; set; }
     public int LabBiochemistry { get; set; }
     public int LabMicrobiology { get; set; }
+    public List<LabDepartmentCount> LabDepartments { get; set; } = new();
     public int OutlabIssued { get; set; }
     public int OutlabReceived { get; set; }
     public int OutlabPending { get; set; }
@@ -177,10 +186,14 @@ public sealed record DoctorOpRow(string Name, int Completed, int Waiting, int Bo
     public int Total => Completed + Waiting + Booked;
 }
 
+public sealed record OpStatusItem(string Key, string Label, int Count, string Color);
+
 public sealed record VisitedDoctorRow(string Name, string Color, string Status);
 
 public sealed record RoomTypeBedCount(string Name, int Occupied, int Total);
 
 public sealed record OtRoomInfo(string Name, string Status, string Surgeon, string Procedure, string PatientName, int TotalCount, int CompletedCount);
+
+public sealed record LabDepartmentCount(string Name, int Count);
 
 public sealed record PharmacyDayBar(string Day, int SalesPct, int DiscountPct, int PurchasePct);
