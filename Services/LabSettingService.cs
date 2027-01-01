@@ -163,23 +163,34 @@ namespace Booking.Services
                             .Where(char.IsLetterOrDigit)
                             .Select(char.ToLowerInvariant)
                             .ToArray());
-                        if (normalizedName != "opstatusorderstartwithbooking"
-                            && normalizedName != "opstatusorderstartwithbooked"
-                            && normalizedName != "opstatusorderstartswithbooking"
-                            && normalizedName != "opstatusorderstartswithbooked")
-                        {
-                            continue;
-                        }
 
-                        setting.op_status_order_start_with_booking = property.Value.ValueKind switch
+                        bool? parsedBool = property.Value.ValueKind switch
                         {
                             System.Text.Json.JsonValueKind.True => true,
                             System.Text.Json.JsonValueKind.False => false,
                             System.Text.Json.JsonValueKind.Number when property.Value.TryGetInt32(out var number) => number != 0,
                             System.Text.Json.JsonValueKind.String => ParseFlexibleSettingBoolean(property.Value.GetString()),
-                            _ => setting.op_status_order_start_with_booking
+                            _ => null
                         };
-                        break;
+
+                        if (parsedBool.HasValue)
+                        {
+                            if (normalizedName is "opstatusorderstartwithbooking"
+                                or "opstatusorderstartwithbooked"
+                                or "opstatusorderstartswithbooking"
+                                or "opstatusorderstartswithbooked")
+                            {
+                                setting.op_status_order_start_with_booking = parsedBool.Value;
+                            }
+                            else if (normalizedName is "testfilterbyshortnamerequired" or "testfilterbyshortname")
+                            {
+                                setting.test_filter_by_shortname_required = parsedBool.Value;
+                            }
+                            else if (normalizedName is "testfilterbynamerequired" or "testfilterbyfullname" or "testfilterbyfullnamerequired")
+                            {
+                                setting.test_filter_by_name_required = parsedBool.Value;
+                            }
+                        }
                     }
                 }
                 
@@ -198,6 +209,8 @@ namespace Booking.Services
                 if (!setting.status_change_on_casesheet_save.HasValue) setting.status_change_on_casesheet_save = false;
                 if (!setting.is_net_payable_required.HasValue) setting.is_net_payable_required = true;
                 if (!setting.is_doctor_consumption_required.HasValue) setting.is_doctor_consumption_required = false;
+                if (!setting.test_filter_by_shortname_required.HasValue) setting.test_filter_by_shortname_required = false;
+                if (!setting.test_filter_by_name_required.HasValue) setting.test_filter_by_name_required = false;
 
                 _cachedSetting = setting;
                 _cachedTenantCode = currentTenant;
@@ -238,7 +251,9 @@ namespace Booking.Services
                     pharmacy_purchase_against_master = false,
                     status_change_on_casesheet_save = false,
                     is_net_payable_required = true,
-                    is_doctor_consumption_required = false
+                    is_doctor_consumption_required = false,
+                    test_filter_by_shortname_required = false,
+                    test_filter_by_name_required = false
                 };
             }
         }

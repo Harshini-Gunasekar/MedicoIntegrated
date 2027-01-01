@@ -221,9 +221,8 @@
         "pharmacy-shift-summary" => "Pharmacy Shift Collection Summary",
         _ => "User Collection Summary"
     };
-    private string SummaryTableTitle => reportType.StartsWith("pharmacy", StringComparison.Ordinal)
-        ? "Pharmacy User Collection Summary"
-        : "User Collection Summary";
+    private string SummaryTableTitle => "Paymode wise collection summary";
+    private bool IsPharmacyReport => reportType.StartsWith("pharmacy", StringComparison.Ordinal);
 
     private IEnumerable<Medico_Backend.Model.CounterMasterModel> FilteredCounters
     {
@@ -462,7 +461,7 @@
 
         if (root.ValueKind == JsonValueKind.Array)
         {
-            AddRows(root, CurrentReportTitle);
+            AddRows(root, CurrentReportTitle, IsPharmacyReport);
             return;
         }
 
@@ -472,7 +471,7 @@
         }
 
         var metricSource = FindMetricObject(root) ?? root;
-        AddMetrics(metricSource);
+        AddMetrics(metricSource, IsPharmacyReport);
         var hasShifts = false;
         if (TryGetPropertyIgnoreCase(root, "shifts", out var shiftArray) &&
             shiftArray.ValueKind == JsonValueKind.Array)
@@ -482,7 +481,7 @@
             {
                 if (shift.ValueKind == JsonValueKind.Object)
                 {
-                    shiftReports.Add(CreateShiftReport(shift, ++shiftNumber));
+                    shiftReports.Add(CreateShiftReport(shift, ++shiftNumber, IsPharmacyReport));
                 }
             }
             hasShifts = true;
@@ -491,8 +490,8 @@
         var namedTables = new[]
         {
             ("paymode_wise", SummaryTableTitle),
-            ("bill_details", "Bill Details"),
-            ("cash_details", "Cash Details")
+            ("bill_details", "User wise bill details"),
+            ("cash_details", "User wise cash details")
         };
         var hasNamedTables = false;
         foreach (var (propertyName, title) in namedTables)
@@ -500,7 +499,7 @@
             if (TryGetPropertyIgnoreCase(root, propertyName, out var tableRows) &&
                 tableRows.ValueKind == JsonValueKind.Array)
             {
-                AddRows(tableRows, title);
+                AddRows(tableRows, title, IsPharmacyReport);
                 hasNamedTables = true;
             }
         }
@@ -510,7 +509,7 @@
             var rowSource = FindRowArray(root);
             if (rowSource.HasValue)
             {
-                AddRows(rowSource.Value, CurrentReportTitle);
+                AddRows(rowSource.Value, CurrentReportTitle, IsPharmacyReport);
             }
         }
     }
@@ -550,17 +549,23 @@
         return root;
     }
 
-    private void AddMetrics(JsonElement source) => metrics.AddRange(CreateMetrics(source));
+    private void AddMetrics(JsonElement source, bool isPharmacy) => metrics.AddRange(CreateMetrics(source, isPharmacy));
 
-    private static List<SummaryMetric> CreateMetrics(JsonElement source)
+    private static List<SummaryMetric> CreateMetrics(JsonElement source, bool isPharmacy)
     {
         var result = new List<SummaryMetric>();
+        var deferredBalances = new List<SummaryMetric>();
         if (source.ValueKind != JsonValueKind.Object) return result;
         foreach (var property in source.EnumerateObject())
         {
             var key = NormalizeKey(property.Name);
             if (key is "usercount" or "concessionamount" or "editedcount" or "editedamount" or
                 "cancelledcount" or "canceledcount" or "cancelcount")
+            {
+                continue;
+            }
+
+            if (!isPharmacy && key is "opolddue" or "ipolddue" or "olddue")
             {
                 continue;
             }
@@ -583,8 +588,30 @@
             }
 
             var label = key == "billcount" ? "Bill Count" : FormatLabel(property.Name);
-            result.Add(new SummaryMetric(label, value));
+            var metric = new SummaryMetric(label, value);
+
+            if (!isPharmacy && key is "opbalance" or "ipbalance" or "balance")
+            {
+                deferredBalances.Add(metric);
+                continue;
+            }
+
+            result.Add(metric);
         }
+
+        if (!isPharmacy && deferredBalances.Count > 0)
+        {
+            var netCashIndex = result.FindIndex(m => NormalizeKey(m.Label) == "netcashin");
+            if (netCashIndex >= 0)
+            {
+                result.InsertRange(netCashIndex + 1, deferredBalances);
+            }
+            else
+            {
+                result.AddRange(deferredBalances);
+            }
+        }
+
         return result;
     }
 
@@ -648,16 +675,16 @@
         return null;
     }
 
-    private void AddRows(JsonElement source, string title)
+    private void AddRows(JsonElement source, string title, bool isPharmacy)
     {
-        var table = CreateReportTable(source, title);
+        var table = CreateReportTable(source, title, isPharmacy);
         if (table != null)
         {
             reportTables.Add(table);
         }
     }
 
-    private static ReportTable? CreateReportTable(JsonElement source, string title)
+    private static ReportTable? CreateReportTable(JsonElement source, string title, bool isPharmacy)
     {
         var tableRows = new List<JsonElement>();
         var tableColumns = new List<string>();
@@ -677,27 +704,118 @@
         if (tableRows.Count > 0 && tableColumns.Count > 0)
         {
             var visibleColumns = tableColumns
-                .Where(column => !ShouldHideColumn(title, column))
+                .Where(column => !ShouldHideColumn(title, column, isPharmacy))
                 .ToList();
+
+            var titleKey = NormalizeKey(title);
+            if (titleKey is "paymodewisecollectionsummary" or "paymodewisecollection" or "usercollectionsummary")
+            {
+                tableRows = MergeDuplicatePaymodeRows(tableRows, visibleColumns);
+            }
+
             return new ReportTable(title, tableRows, visibleColumns);
         }
         return null;
     }
 
-    private static bool ShouldHideColumn(string title, string column)
+    private static List<JsonElement> MergeDuplicatePaymodeRows(List<JsonElement> rows, List<string> columns)
+    {
+        var paymodeColumn = columns.FirstOrDefault(c => NormalizeKey(c) is "paymode" or "paymodename" or "paymentmode");
+        if (string.IsNullOrWhiteSpace(paymodeColumn))
+        {
+            return rows;
+        }
+
+        var grouped = new Dictionary<string, (string DisplayName, Dictionary<string, decimal> Sums, Dictionary<string, JsonElement> NonNumeric)>(StringComparer.OrdinalIgnoreCase);
+        var order = new List<string>();
+
+        foreach (var row in rows)
+        {
+            var rawPaymode = TryGetPropertyIgnoreCase(row, paymodeColumn, out var pmVal)
+                ? (pmVal.ValueKind == JsonValueKind.String ? pmVal.GetString() : pmVal.ToString())?.Trim() ?? ""
+                : "";
+            var groupKey = rawPaymode.ToUpperInvariant();
+
+            if (!grouped.TryGetValue(groupKey, out var bucket))
+            {
+                bucket = (rawPaymode, new Dictionary<string, decimal>(StringComparer.OrdinalIgnoreCase), new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase));
+                grouped[groupKey] = bucket;
+                order.Add(groupKey);
+            }
+
+            foreach (var col in columns)
+            {
+                if (string.Equals(col, paymodeColumn, StringComparison.OrdinalIgnoreCase)) continue;
+                if (!TryGetPropertyIgnoreCase(row, col, out var val)) continue;
+
+                if (val.ValueKind == JsonValueKind.Number && val.TryGetDecimal(out var decVal))
+                {
+                    bucket.Sums[col] = bucket.Sums.TryGetValue(col, out var existing) ? existing + decVal : decVal;
+                }
+                else if (val.ValueKind == JsonValueKind.String &&
+                         decimal.TryParse(val.GetString(), System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var parsedDec))
+                {
+                    bucket.Sums[col] = bucket.Sums.TryGetValue(col, out var existing) ? existing + parsedDec : parsedDec;
+                }
+                else if (!bucket.NonNumeric.ContainsKey(col))
+                {
+                    bucket.NonNumeric[col] = val.Clone();
+                }
+            }
+        }
+
+        var merged = new List<JsonElement>(order.Count);
+        foreach (var key in order)
+        {
+            var bucket = grouped[key];
+            var dict = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+            foreach (var col in columns)
+            {
+                if (string.Equals(col, paymodeColumn, StringComparison.OrdinalIgnoreCase))
+                {
+                    dict[col] = bucket.DisplayName;
+                }
+                else if (bucket.Sums.TryGetValue(col, out var sumVal))
+                {
+                    dict[col] = sumVal;
+                }
+                else if (bucket.NonNumeric.TryGetValue(col, out var nonNum))
+                {
+                    dict[col] = nonNum.ToString();
+                }
+                else
+                {
+                    dict[col] = 0;
+                }
+            }
+            var serialized = JsonSerializer.Serialize(dict);
+            using var doc = JsonDocument.Parse(serialized);
+            merged.Add(doc.RootElement.Clone());
+        }
+
+        return merged;
+    }
+
+    private static bool ShouldHideColumn(string title, string column, bool isPharmacy)
     {
         var titleKey = NormalizeKey(title);
         var columnKey = NormalizeKey(column);
         return titleKey switch
         {
-            "usercollectionsummary" or "paymodewisecollection" => columnKey == "pmcode",
-            "billdetails" => columnKey is "usercode" or "concessionamount" or "editedcount" or "editedamount",
-            "cashdetails" => columnKey == "usercode",
+            "usercollectionsummary" or "paymodewisecollection" or "paymodewisecollectionsummary" => columnKey == "pmcode",
+            "billdetails" or "userwisebilldetails" => isPharmacy
+                ? columnKey is "usercode" or "concessionamount" or "editedcount" or "editedamount"
+                : columnKey is "usercode" or "concessionamount" or "editedcount" or "editedamount" or
+                    "dueamount" or "opbalance" or "ipbalance" or "balance",
+            "cashdetails" or "userwisecashdetails" => isPharmacy
+                ? columnKey == "usercode"
+                : columnKey is "usercode" or "opolddue" or "ipolddue" or "olddue" or
+                    "opbalance" or "ipbalance" or "balance",
             _ => false
         };
     }
 
-    private static ShiftReport CreateShiftReport(JsonElement shift, int fallbackNumber)
+    private static ShiftReport CreateShiftReport(JsonElement shift, int fallbackNumber, bool isPharmacy)
     {
         var details = shift.EnumerateObject()
             .Where(property => property.Value.ValueKind is JsonValueKind.String or JsonValueKind.Number or
@@ -716,19 +834,19 @@
             : $"Shift {shiftNumber} - {counterName}";
 
         var summary = FindMetricObject(shift);
-        var shiftMetrics = summary.HasValue ? CreateMetrics(summary.Value) : new List<SummaryMetric>();
+        var shiftMetrics = summary.HasValue ? CreateMetrics(summary.Value, isPharmacy) : new List<SummaryMetric>();
         var shiftTables = new List<ReportTable>();
         foreach (var (propertyName, tableTitle) in new[]
         {
-            ("paymode_wise", "Paymode-wise Collection"),
-            ("bill_details", "Bill Details"),
-            ("cash_details", "Cash Details")
+            ("paymode_wise", "Paymode wise collection summary"),
+            ("bill_details", "User wise bill details"),
+            ("cash_details", "User wise cash details")
         })
         {
             if (TryGetPropertyIgnoreCase(shift, propertyName, out var tableRows) &&
                 tableRows.ValueKind == JsonValueKind.Array)
             {
-                var table = CreateReportTable(tableRows, tableTitle);
+                var table = CreateReportTable(tableRows, tableTitle, isPharmacy);
                 if (table != null)
                 {
                     shiftTables.Add(table);
